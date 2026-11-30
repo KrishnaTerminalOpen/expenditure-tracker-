@@ -56,10 +56,12 @@
             {% endfor %}
         </select>
 
-        <!-- Date Range indicator -->
-        <div style="font-size: 0.8rem; background: var(--bg-input); border: 1px solid var(--border-color); padding: 8px 12px; border-radius: var(--radius-sm); color: var(--text-muted); display: flex; align-items: center; gap: 8px;">
+        <!-- Date Range Filter -->
+        <div style="font-size: 0.8rem; background: var(--bg-input); border: 1px solid var(--border-color); padding: 4px 10px; border-radius: var(--radius-sm); color: var(--text-muted); display: flex; align-items: center; gap: 8px;">
             <i class="fa-regular fa-calendar" style="color: var(--accent-orange);"></i>
-            <span>01 May 2024 - 31 May 2024</span>
+            <input type="date" name="start_date" value="{{ start_date }}" class="form-input" style="padding: 4px 6px; font-size: 0.78rem; border: none; background: transparent; width: auto;" onchange="this.form.submit()" title="Filter From Date">
+            <span style="color: var(--text-dim); font-size: 0.75rem;">to</span>
+            <input type="date" name="end_date" value="{{ end_date }}" class="form-input" style="padding: 4px 6px; font-size: 0.78rem; border: none; background: transparent; width: auto;" onchange="this.form.submit()" title="Filter To Date">
         </div>
     </form>
 </div>
@@ -117,18 +119,30 @@
         </div>
 
         <!-- Pagination -->
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-top: 1px solid var(--border-color); font-size: 0.8rem; color: var(--text-dim);">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-top: 1px solid var(--border-color); font-size: 0.8rem; color: var(--text-dim); flex-wrap: wrap; gap: 10px;">
             <div>
-                Showing 1 to {{ expenses|length }} of {{ total_count }} transactions
+                Showing {{ (page - 1) * 10 + 1 if total_count > 0 else 0 }} to {{ [page * 10, total_count]|min }} of {{ total_count }} transactions
             </div>
-            <div class="pagination-pages">
-                <span class="page-num"><i class="fa-solid fa-chevron-left" style="font-size: 0.7rem;"></i></span>
-                <span class="page-num active">1</span>
-                <span class="page-num">2</span>
-                <span class="page-num">3</span>
-                <span class="page-num">4</span>
-                <span class="page-num">5</span>
-                <span class="page-num"><i class="fa-solid fa-chevron-right" style="font-size: 0.7rem;"></i></span>
+            <div class="pagination-pages" style="display: flex; gap: 4px; align-items: center;">
+                {% if page > 1 %}
+                <a href="{{ url_for('history', page=page-1, start_date=start_date, end_date=end_date, search=search_query, category=category_filter, payment=payment_filter) }}" class="page-num" title="Previous Page">
+                    <i class="fa-solid fa-chevron-left" style="font-size: 0.7rem;"></i>
+                </a>
+                {% endif %}
+                {% for p in range(1, total_pages + 1) %}
+                    {% if p == page %}
+                    <span class="page-num active">{{ p }}</span>
+                    {% elif p <= 2 or p >= total_pages - 1 or (p >= page - 1 and p <= page + 1) %}
+                    <a href="{{ url_for('history', page=p, start_date=start_date, end_date=end_date, search=search_query, category=category_filter, payment=payment_filter) }}" class="page-num">{{ p }}</a>
+                    {% elif (p == 3 and page > 4) or (p == total_pages - 2 and page < total_pages - 3) %}
+                    <span style="padding: 0 4px; color: var(--text-dim);">...</span>
+                    {% endif %}
+                {% endfor %}
+                {% if page < total_pages %}
+                <a href="{{ url_for('history', page=page+1, start_date=start_date, end_date=end_date, search=search_query, category=category_filter, payment=payment_filter) }}" class="page-num" title="Next Page">
+                    <i class="fa-solid fa-chevron-right" style="font-size: 0.7rem;"></i>
+                </a>
+                {% endif %}
             </div>
         </div>
     </div>
@@ -137,7 +151,9 @@
     <div style="display: flex; flex-direction: column; gap: 20px;">
         <div class="card" style="padding: 22px;">
             <h3 style="font-size: 1rem; font-weight: 700; margin-bottom: 4px;">Summary</h3>
-            <span style="font-size: 0.75rem; color: var(--text-dim); display: block; margin-bottom: 20px;">This Month</span>
+            <span style="font-size: 0.75rem; color: var(--text-dim); display: block; margin-bottom: 20px;">
+                {{ start_date }} to {{ end_date }}
+            </span>
 
             <div style="display: flex; flex-direction: column; gap: 16px;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">

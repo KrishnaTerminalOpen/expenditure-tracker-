@@ -394,11 +394,31 @@ def init_db(force=False):
 
     conn.commit()
 
-    # Migrate any legacy shared avatar to unique gender-appropriate avatars
+    # Migrate any legacy shared avatar to unique initials-based avatars
     migrate_user_avatars(cursor, conn)
+
+    # Migrate legacy icon names to standard FontAwesome 6 Free names
+    migrate_legacy_icons(cursor, conn)
 
     _db_initialized = True
     conn.close()
+
+def migrate_legacy_icons(cursor, conn):
+    """
+    Migrates legacy Lucide/non-FontAwesome icon names to standard FontAwesome 6 Free icons:
+      - Categories: 'grid' -> 'layer-group'
+      - Payment Methods: 'smartphone' -> 'mobile-screen', 'banknote' -> 'money-bill-wave',
+                         'wallet-cards' -> 'credit-card', 'circle-ellipsis' -> 'ellipsis'
+    """
+    try:
+        cursor.execute("UPDATE categories SET icon = 'layer-group' WHERE icon = 'grid'")
+        cursor.execute("UPDATE payment_methods SET icon = 'mobile-screen' WHERE icon = 'smartphone'")
+        cursor.execute("UPDATE payment_methods SET icon = 'money-bill-wave' WHERE icon = 'banknote'")
+        cursor.execute("UPDATE payment_methods SET icon = 'credit-card' WHERE icon = 'wallet-cards'")
+        cursor.execute("UPDATE payment_methods SET icon = 'ellipsis' WHERE icon = 'circle-ellipsis'")
+        conn.commit()
+    except Exception as e:
+        print(f"Icon migration note: {e}")
 
 def migrate_user_avatars(cursor, conn):
     """
@@ -413,8 +433,8 @@ def migrate_user_avatars(cursor, conn):
             name = row['name'] or ''
             email = row['email'] or ''
             curr = (row['avatar'] or '').strip()
-            # If empty or using old hardcoded female photo
-            if not curr or 'photo-1534528741775' in curr:
+            # If empty or using old hardcoded Unsplash photo
+            if not curr or 'photo-' in curr or 'unsplash' in curr:
                 new_av = get_avatar_for_user(name, email)
                 cursor.execute("UPDATE users SET avatar = ? WHERE id = ?", (new_av, uid))
         conn.commit()

@@ -24,7 +24,7 @@ from flask import (
 from dotenv import load_dotenv
 from database import get_db, init_db, hash_pw, check_pw
 from pdf_generator import generate_expense_pdf
-from avatars import get_avatar_for_user, get_all_avatars, detect_gender
+from avatars import get_avatar_for_user, get_initials
 
 # Load environment variables from .env file
 load_dotenv()
@@ -48,6 +48,131 @@ def cat_class(cat_name):
         'Health': 'cat-dot-health'
     }
     return mapping.get(cat_name, 'cat-dot-others')
+
+@app.template_filter('fa_icon')
+def fa_icon_filter(icon_name):
+    """Normalizes legacy Lucide and custom icon names to FontAwesome 6 Free names."""
+    mapping = {
+        'smartphone': 'mobile-screen',
+        'banknote': 'money-bill-wave',
+        'wallet-cards': 'credit-card',
+        'circle-ellipsis': 'ellipsis',
+        'grid': 'layer-group'
+    }
+    return mapping.get(icon_name, icon_name or 'circle-dot')
+
+def advance_subscription_due_date(curr_due, billing_cycle: str) -> str:
+    """
+    Rolls the next due date forward by the billing cycle.
+    If overdue (curr_due < today), advances cycle-by-cycle until reaching the next future due date (>= today).
+    Accepts datetime.date or str formatted as 'YYYY-MM-DD'.
+    """
+    today = date.today()
+    if isinstance(curr_due, str):
+        curr_due_str = curr_due.strip().split(' ')[0].split('T')[0]
+        try:
+            curr_due = datetime.strptime(curr_due_str, '%Y-%m-%d').date()
+        except Exception:
+            curr_due = today
+    elif not isinstance(curr_due, date):
+        curr_due = today
+
+    bcycle = (billing_cycle or 'monthly').lower()
+
+    def step_forward(d: date) -> date:
+        if bcycle == 'yearly':
+            try:
+                return d.replace(year=d.year + 1)
+            except ValueError:
+                return d.replace(year=d.year + 1, day=28)
+        elif bcycle == 'weekly':
+            return d + timedelta(days=7)
+        else:  # monthly
+            month = d.month + 1
+            year = d.year
+            if month > 12:
+                month = 1
+                year += 1
+            import calendar
+            day = min(d.day, calendar.monthrange(year, month)[1])
+            return date(year, month, day)
+
+    new_due = step_forward(curr_due)
+    while new_due <= today:
+        new_due = step_forward(new_due)
+    return new_due.strftime('%Y-%m-%d')
+
+def process_user_subscriptions(raw_subs):
+    """
+    Evaluates subscriptions with uniform status logic:
+      - overdue: days_until < 0
+      - due_today: days_until == 0
+      - upcoming: 1 <= days_until <= 7
+      - future: days_until > 7
+    Selects the most urgent active subscription as next_due_sub (overdue first, then due today, then upcoming, then future).
+    """
+    today_dt = date.today()
+    subs = []
+    monthly_cost = 0.0
+    annual_cost = 0.0
+    active_count = 0
+
+    for r in raw_subs:
+        d = dict(r)
+        due_str = str(d.get('next_due_date') or '').strip()
+        if ' ' in due_str:
+            due_str = due_str.split(' ')[0]
+        if 'T' in due_str:
+            due_str = due_str.split('T')[0]
+        try:
+            due_dt = datetime.strptime(due_str, '%Y-%m-%d').date()
+            days_diff = (due_dt - today_dt).days
+        except Exception:
+            due_dt = today_dt + timedelta(days=30)
+            days_diff = 30
+
+        d['next_due_date'] = due_dt.strftime('%Y-%m-%d')
+        d['days_until'] = days_diff
+
+        if days_diff < 0:
+            d['due_status'] = 'overdue'
+            d['due_status_label'] = f"Overdue by {abs(days_diff)}d"
+            d['due_status_class'] = 'overdue'
+        elif days_diff == 0:
+            d['due_status'] = 'due_today'
+            d['due_status_label'] = "Due Today!"
+            d['due_status_class'] = 'due_today'
+        elif 1 <= days_diff <= 7:
+            d['due_status'] = 'upcoming'
+            d['due_status_label'] = f"Due in {days_diff}d"
+            d['due_status_class'] = 'upcoming'
+        else:
+            d['due_status'] = 'future'
+            d['due_status_label'] = f"In {days_diff} days"
+            d['due_status_class'] = 'future'
+
+        if d.get('status', 'active') == 'active':
+            active_count += 1
+            cycle = str(d.get('billing_cycle') or 'monthly').lower()
+            amt = float(d.get('amount') or 0.0)
+            if cycle == 'monthly':
+                m_amt = amt
+            elif cycle == 'yearly':
+                m_amt = amt / 12.0
+            else:
+                m_amt = amt * 4.33
+            monthly_cost += m_amt
+            annual_cost += m_amt * 12.0
+
+        subs.append(d)
+
+    # Pick the most urgent active subscription
+    active_subs = [s for s in subs if s.get('status', 'active') == 'active']
+    # Sorting by days_until: negative numbers (overdue) come first, then 0, then 1..7, then future
+    active_subs.sort(key=lambda x: x['days_until'])
+    next_due_sub = active_subs[0] if active_subs else None
+
+    return subs, monthly_cost, annual_cost, active_count, next_due_sub
 
 @app.template_filter('notif_time')
 def format_notif_time(val):
@@ -218,7 +343,7 @@ def get_current_user():
                 ("Entertainment", "film", "#8b5cf6", 2000.0),
                 ("Education", "graduation-cap", "#6366f1", 1500.0),
                 ("Health", "heart-pulse", "#ef4444", 2000.0),
-                ("Others", "grid", "#64748b", 3000.0)
+                ("Others", "layer-group", "#64748b", 3000.0)
             ]
             for cname, icon, color, limit in cats:
                 cursor.execute(
@@ -228,12 +353,12 @@ def get_current_user():
 
             # Seed default payment methods
             pmethods = [
-                ("UPI", "smartphone", 1),
-                ("Cash", "banknote", 0),
+                ("UPI", "mobile-screen", 1),
+                ("Cash", "money-bill-wave", 0),
                 ("Debit Card", "credit-card", 0),
-                ("Credit Card", "wallet-cards", 0),
+                ("Credit Card", "credit-card", 0),
                 ("Bank Transfer", "landmark", 0),
-                ("Others", "circle-ellipsis", 0)
+                ("Others", "ellipsis", 0)
             ]
             for pname, picon, is_def in pmethods:
                 cursor.execute(
@@ -473,7 +598,7 @@ def google_auth():
                 ("Entertainment", "film", "#8b5cf6", 0.0),
                 ("Education", "graduation-cap", "#6366f1", 0.0),
                 ("Health", "heart-pulse", "#ef4444", 0.0),
-                ("Others", "grid", "#64748b", 0.0)
+                ("Others", "layer-group", "#64748b", 0.0)
             ]
             for cname, icon, color, limit in cats:
                 cursor.execute(
@@ -483,12 +608,12 @@ def google_auth():
 
             # Seed default payment methods
             pmethods = [
-                ("UPI", "smartphone", 1),
-                ("Cash", "banknote", 0),
+                ("UPI", "mobile-screen", 1),
+                ("Cash", "money-bill-wave", 0),
                 ("Debit Card", "credit-card", 0),
-                ("Credit Card", "wallet-cards", 0),
+                ("Credit Card", "credit-card", 0),
                 ("Bank Transfer", "landmark", 0),
-                ("Others", "circle-ellipsis", 0)
+                ("Others", "ellipsis", 0)
             ]
             for pname, picon, is_def in pmethods:
                 cursor.execute(
@@ -733,7 +858,7 @@ def register():
             ("Entertainment", "film", "#8b5cf6", 0.0),
             ("Education", "graduation-cap", "#6366f1", 0.0),
             ("Health", "heart-pulse", "#ef4444", 0.0),
-            ("Others", "grid", "#64748b", 0.0)
+            ("Others", "layer-group", "#64748b", 0.0)
         ]
         for cname, icon, color, limit in cats:
             cursor.execute("INSERT INTO categories (user_id, name, icon, color, budget_limit) VALUES (?, ?, ?, ?, ?)",
@@ -741,12 +866,12 @@ def register():
 
         # Seed payment methods
         pmethods = [
-            ("UPI", "smartphone", 1),
-            ("Cash", "banknote", 0),
+            ("UPI", "mobile-screen", 1),
+            ("Cash", "money-bill-wave", 0),
             ("Debit Card", "credit-card", 0),
-            ("Credit Card", "wallet-cards", 0),
+            ("Credit Card", "credit-card", 0),
             ("Bank Transfer", "landmark", 0),
-            ("Others", "circle-ellipsis", 0)
+            ("Others", "ellipsis", 0)
         ]
         for pname, picon, is_def in pmethods:
             cursor.execute("INSERT INTO payment_methods (user_id, name, icon, is_default) VALUES (?, ?, ?, ?)",
@@ -870,6 +995,7 @@ def profile():
         """, (name, monthly_budget, currency, theme, avatar, user['id']))
         conn.commit()
         session['user_name'] = name
+        session['user_avatar'] = avatar
         session['monthly_budget'] = monthly_budget
         session['theme'] = theme
         flash("Profile updated successfully!", "success")
@@ -885,16 +1011,12 @@ def profile():
     total_spent = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE user_id = ?", (user['id'],)).fetchone()[0]
     total_txns = conn.execute("SELECT COUNT(*) FROM expenses WHERE user_id = ?", (user['id'],)).fetchone()[0]
     conn.close()
-    all_avatars = get_all_avatars()
-    user_gender = detect_gender(user['name'])
     return render_template(
         'profile.html',
         user=user,
         current_page='profile',
         total_spent=total_spent,
-        total_txns=total_txns,
-        all_avatars=all_avatars,
-        user_gender=user_gender
+        total_txns=total_txns
     )
 
 @app.route('/account/delete', methods=['POST'])
@@ -1095,11 +1217,9 @@ def dashboard():
     projected_surplus = (monthly_budget - projected_month_end) if monthly_budget > 0 else 0
 
     # Subscriptions Summary
-    subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ? AND status = 'active'", (uid,)).fetchall()
-    mrc_total = sum(
-        r['amount'] if r['billing_cycle'] == 'monthly' else (r['amount']/12 if r['billing_cycle'] == 'yearly' else r['amount']*4.33)
-        for r in subs_rows
-    )
+    # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
+    subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_due_date ASC, id DESC", (uid,)).fetchall()
+    _, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows)
 
     # Savings Goals Summary
     goals_rows = conn.execute("SELECT * FROM savings_goals WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()
@@ -1135,7 +1255,8 @@ def dashboard():
         'projected_month_end': projected_month_end,
         'projected_surplus': projected_surplus,
         'mrc_total': mrc_total,
-        'active_subs_count': len(subs_rows),
+        'active_subs_count': active_subs_count,
+        'next_due_sub': next_due_sub,
         'total_goals_saved': total_goals_saved,
         'total_goals_target': total_goals_target,
         'goals_progress_pct': goals_progress_pct,
@@ -1621,52 +1742,74 @@ def analytics():
     uid = user['id']
 
     period = request.args.get('period', 'This Month')
+    now = datetime.now()
+    curr_year_str = now.strftime('%Y')
+    curr_month_str = now.strftime('%Y-%m')
+    curr_month_name = now.strftime('%B')
 
-    summary_row = conn.execute("""
+    if period == 'This Year':
+        date_filter = "SUBSTR(expense_date, 1, 4) = ?"
+        date_params = [curr_year_str]
+        period_month_name = f"{curr_year_str} (Yearly)"
+    elif period == 'Custom':
+        date_filter = "1=1"
+        date_params = []
+        period_month_name = "All Time"
+    else:  # 'This Month' default
+        date_filter = "SUBSTR(expense_date, 1, 7) = ?"
+        date_params = [curr_month_str]
+        period_month_name = curr_month_name
+
+    summary_sql = f"""
         SELECT COALESCE(SUM(amount), 0), COUNT(*), COUNT(DISTINCT SUBSTR(expense_date, 1, 10))
-        FROM expenses WHERE user_id = ?
-    """, (uid,)).fetchone()
+        FROM expenses WHERE user_id = ? AND {date_filter}
+    """
+    summary_row = conn.execute(summary_sql, [uid] + date_params).fetchone()
     total_expenses = float(summary_row[0] or 0.0)
     total_txns = summary_row[1] or 0
     distinct_days = summary_row[2] or 1
     avg_daily = total_expenses / max(1, distinct_days)
 
     # Categories Breakdown
-    cat_breakdown = conn.execute("""
+    cat_sql = f"""
         SELECT category, SUM(amount) as cat_sum, COUNT(id) as count
         FROM expenses
-        WHERE user_id = ?
+        WHERE user_id = ? AND {date_filter}
         GROUP BY category
         ORDER BY cat_sum DESC
-    """, (uid,)).fetchall()
+    """
+    cat_breakdown = conn.execute(cat_sql, [uid] + date_params).fetchall()
 
     cat_labels = [r['category'] for r in cat_breakdown]
     cat_values = [r['cat_sum'] for r in cat_breakdown]
     cat_pcts = [round((r['cat_sum'] / max(1, total_expenses)) * 100) for r in cat_breakdown]
 
     # Daily Expenses Histogram (Days 1 to 31)
-    daily_rows = conn.execute("""
+    daily_sql = f"""
         SELECT SUBSTR(expense_date, 9, 2) as day_num, SUM(amount) as day_sum
         FROM expenses
-        WHERE user_id = ?
+        WHERE user_id = ? AND {date_filter}
         GROUP BY day_num
         ORDER BY day_num ASC
-    """, (uid,)).fetchall()
+    """
+    daily_rows = conn.execute(daily_sql, [uid] + date_params).fetchall()
 
     daily_dict = {f"{int(r['day_num']):02d}": r['day_sum'] for r in daily_rows}
     daily_labels = [f"{d:02d}" for d in range(1, 32)]
     daily_values = [daily_dict.get(f"{d:02d}", 0) for d in range(1, 32)]
 
     # Monthly Trend Line
-    trend_rows = conn.execute("""
+    trend_sql = f"""
         SELECT SUBSTR(expense_date, 1, 10) as edate, SUM(amount) as total
         FROM expenses
-        WHERE user_id = ?
+        WHERE user_id = ? AND {date_filter}
         GROUP BY edate
         ORDER BY edate ASC
-    """, (uid,)).fetchall()
-    trend_labels = [r['edate'][-5:] for r in trend_rows] or ["1 May", "15 May", "31 May"]
-    trend_values = [r['total'] for r in trend_rows] or [1200, 2450, 1800]
+    """
+    trend_rows = conn.execute(trend_sql, [uid] + date_params).fetchall()
+    month_abbr = now.strftime('%b')
+    trend_labels = [r['edate'][-5:] for r in trend_rows] or [f"01 {month_abbr}", f"15 {month_abbr}", f"30 {month_abbr}"]
+    trend_values = [r['total'] for r in trend_rows] or [0, 0, 0]
 
     conn.close()
 
@@ -1675,6 +1818,7 @@ def analytics():
         user=user,
         current_page='analytics',
         period=period,
+        period_month_name=period_month_name,
         total_expenses=total_expenses,
         total_txns=total_txns,
         avg_daily=avg_daily,
@@ -1692,12 +1836,187 @@ def analytics():
 # MODULE 7: NOTIFICATIONS & SPENDING INSIGHTS
 # ==========================================
 
+def generate_rule_based_insights(uid, conn):
+    """
+    Generates rule-based insights from real user data:
+      1. Category over 80% of budget
+      2. Top category share of monthly spending
+      3. Spending vs last month comparison
+      4. Weekend vs weekday spending pattern
+      5. Subscription renewals this week
+    """
+    now = datetime.now()
+    curr_month = now.strftime('%Y-%m')
+    now_str = now.strftime('%Y-%m-%d %H:%M:%S')
+
+    def upsert_insight(title, message, itype):
+        existing = conn.execute(
+            "SELECT id FROM notifications WHERE user_id = ? AND title = ?",
+            (uid, title)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE notifications SET message = ?, type = ?, created_at = ? WHERE id = ?",
+                (message, itype, now_str, existing['id'])
+            )
+        else:
+            conn.execute(
+                "INSERT INTO notifications (user_id, title, message, type, is_read, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                (uid, title, message, itype, now_str)
+            )
+
+    # 1. Category over 80% of budget
+    cat_budgets = conn.execute("""
+        SELECT c.name, c.budget_limit, COALESCE(SUM(e.amount), 0.0) as spent
+        FROM categories c
+        LEFT JOIN expenses e ON e.category = c.name AND e.user_id = c.user_id AND SUBSTR(e.expense_date, 1, 7) = ?
+        WHERE c.user_id = ? AND c.budget_limit > 0
+        GROUP BY c.id
+    """, (curr_month, uid)).fetchall()
+
+    for cb in cat_budgets:
+        limit = float(cb['budget_limit'] or 0.0)
+        spent = float(cb['spent'] or 0.0)
+        if limit > 0:
+            pct = int(round((spent / limit) * 100))
+            if pct >= 80:
+                upsert_insight(
+                    f"Budget Alert: {cb['name']}",
+                    f"You have reached {pct}% of your {cb['name']} budget (₹{spent:,.0f} spent of ₹{limit:,.0f} limit).",
+                    "warning" if pct < 100 else "alert"
+                )
+
+    # 2. Top category share
+    top_cat = conn.execute("""
+        SELECT category, SUM(amount) as cat_sum
+        FROM expenses
+        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
+        GROUP BY category
+        ORDER BY cat_sum DESC
+        LIMIT 1
+    """, (uid, curr_month)).fetchone()
+
+    total_curr = conn.execute("""
+        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
+        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
+    """, (uid, curr_month)).fetchone()[0] or 0.0
+
+    if top_cat and total_curr > 0:
+        c_spent = float(top_cat['cat_sum'] or 0.0)
+        c_pct = int(round((c_spent / total_curr) * 100))
+        upsert_insight(
+            f"Top Category Share: {top_cat['category']}",
+            f"{top_cat['category']} is your primary spending driver this month, accounting for {c_pct}% (₹{c_spent:,.0f}) of total ₹{total_curr:,.0f} spend.",
+            "stat"
+        )
+    elif total_curr == 0:
+        upsert_insight(
+            "Category Distribution",
+            "Log your first expense of the month to unlock automated category distribution analysis.",
+            "stat"
+        )
+
+    # 3. Spending vs last month
+    first_of_curr = date(now.year, now.month, 1)
+    last_month_date = first_of_curr - timedelta(days=1)
+    last_month_str = last_month_date.strftime('%Y-%m')
+
+    total_last = conn.execute("""
+        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
+        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
+    """, (uid, last_month_str)).fetchone()[0] or 0.0
+
+    if total_last > 0:
+        diff = total_curr - total_last
+        pct_diff = int(round((abs(diff) / total_last) * 100))
+        if diff > 0:
+            upsert_insight(
+                "Spending Pacing vs Last Month",
+                f"Your spending this month (₹{total_curr:,.0f}) is {pct_diff}% higher than last month's total of ₹{total_last:,.0f}.",
+                "warning"
+            )
+        else:
+            upsert_insight(
+                "Spending Pacing vs Last Month",
+                f"Great discipline! Your spending this month (₹{total_curr:,.0f}) is {pct_diff}% lower than last month (₹{total_last:,.0f}).",
+                "success"
+            )
+    else:
+        upsert_insight(
+            "Month-Over-Month Comparison",
+            f"Current month spending stands at ₹{total_curr:,.0f}. Keep logging expenses to monitor your month-over-month trajectory.",
+            "stat"
+        )
+
+    # 4. Weekend vs weekday spending
+    weekday_spent = conn.execute("""
+        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
+        WHERE user_id = ? AND CAST(strftime('%w', expense_date) AS INTEGER) IN (1, 2, 3, 4, 5)
+    """, (uid,)).fetchone()[0] or 0.0
+
+    weekend_spent = conn.execute("""
+        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
+        WHERE user_id = ? AND CAST(strftime('%w', expense_date) AS INTEGER) IN (0, 6)
+    """, (uid,)).fetchone()[0] or 0.0
+
+    total_wk = weekday_spent + weekend_spent
+    if total_wk > 0:
+        wkend_pct = int(round((weekend_spent / total_wk) * 100))
+        wkday_pct = 100 - wkend_pct
+        upsert_insight(
+            "Weekend vs Weekday Spending Pattern",
+            f"Weekdays account for {wkday_pct}% (₹{weekday_spent:,.0f}) of your spending, while weekends represent {wkend_pct}% (₹{weekend_spent:,.0f}).",
+            "stat"
+        )
+
+    # 5. Renewals this week
+    today = date.today()
+    upcoming_renewals = conn.execute("""
+        SELECT name, amount, next_due_date, billing_cycle
+        FROM subscriptions
+        WHERE user_id = ? AND status = 'active'
+        ORDER BY next_due_date ASC
+    """, (uid,)).fetchall()
+
+    due_this_week = []
+    overdue_subs = []
+    for s in upcoming_renewals:
+        try:
+            due_str = str(s['next_due_date']).split(' ')[0]
+            d_date = datetime.strptime(due_str, '%Y-%m-%d').date()
+            diff_days = (d_date - today).days
+            if diff_days < 0:
+                overdue_subs.append(f"{s['name']} (overdue {abs(diff_days)}d, ₹{s['amount']:,.0f})")
+            elif 0 <= diff_days <= 7:
+                due_this_week.append(f"{s['name']} (due in {diff_days}d, ₹{s['amount']:,.0f})")
+        except Exception:
+            pass
+
+    if overdue_subs or due_this_week:
+        items = overdue_subs + due_this_week
+        upsert_insight(
+            "Subscription Renewals Alert",
+            f"You have {len(items)} subscription(s) requiring attention: {', '.join(items)}.",
+            "warning"
+        )
+    else:
+        upsert_insight(
+            "Subscription Status: Clear",
+            "All active subscriptions are paid and up to date with zero renewals due in the next 7 days.",
+            "success"
+        )
+
+    conn.commit()
+
 @app.route('/insights')
 @login_required
 def insights():
     user = get_current_user()
     conn = get_db()
     uid = user['id']
+
+    # Generate or refresh rule-based insights from real user data
+    generate_rule_based_insights(uid, conn)
 
     notifs = conn.execute("""
         SELECT * FROM notifications
@@ -1831,11 +2150,33 @@ def history():
     search_query = request.args.get('search', '').strip()
     category_filter = request.args.get('category', '').strip()
     payment_filter = request.args.get('payment', '').strip()
+
+    now = datetime.now()
+    import calendar
+    _, last_day = calendar.monthrange(now.year, now.month)
+    default_start = date(now.year, now.month, 1).strftime('%Y-%m-%d')
+    default_end = date(now.year, now.month, last_day).strftime('%Y-%m-%d')
+
+    start_date = request.args.get('start_date', '').strip()
+    end_date = request.args.get('end_date', '').strip()
+
+    # Default to current month if not explicitly specified
+    if not start_date and not end_date and 'all' not in request.args:
+        start_date = default_start
+        end_date = default_end
+
     page = int(request.args.get('page', 1))
     per_page = 10
 
     sql = "SELECT * FROM expenses WHERE user_id = ?"
     params = [uid]
+
+    if start_date:
+        sql += " AND expense_date >= ?"
+        params.append(f"{start_date} 00:00:00")
+    if end_date:
+        sql += " AND expense_date <= ?"
+        params.append(f"{end_date} 23:59:59")
 
     if search_query:
         sql += " AND (title LIKE ? OR category LIKE ? OR notes LIKE ?)"
@@ -1858,7 +2199,7 @@ def history():
     offset = (page - 1) * per_page
     paged_expenses = all_rows[offset:offset + per_page]
 
-    # Overall Summary
+    # Filtered Summary
     total_expenses = sum(r['amount'] for r in all_rows)
     highest_expense = max([r['amount'] for r in all_rows], default=0.0)
     lowest_expense = min([r['amount'] for r in all_rows], default=0.0)
@@ -1887,7 +2228,9 @@ def history():
         total_pages=total_pages,
         search_query=search_query,
         category_filter=category_filter,
-        payment_filter=payment_filter
+        payment_filter=payment_filter,
+        start_date=start_date,
+        end_date=end_date
     )
 
 @app.route('/export/csv')
@@ -1983,37 +2326,7 @@ def subscriptions():
         ORDER BY next_due_date ASC, id DESC
     """, (uid,)).fetchall()
 
-    today_dt = date.today()
-    subs = []
-    monthly_cost = 0.0
-    annual_cost = 0.0
-    active_count = 0
-    next_due_sub = None
-
-    for r in raw_subs:
-        d = dict(r)
-        try:
-            due_dt = datetime.strptime(d['next_due_date'], '%Y-%m-%d').date()
-            days_diff = (due_dt - today_dt).days
-        except Exception:
-            days_diff = 30
-        d['days_until'] = days_diff
-
-        if d['status'] == 'active':
-            active_count += 1
-            if d['billing_cycle'] == 'monthly':
-                m_amt = d['amount']
-            elif d['billing_cycle'] == 'yearly':
-                m_amt = d['amount'] / 12.0
-            else:
-                m_amt = d['amount'] * 4.33
-            monthly_cost += m_amt
-            annual_cost += m_amt * 12.0
-
-            if next_due_sub is None and days_diff >= 0:
-                next_due_sub = d
-
-        subs.append(d)
+    subs, monthly_cost, annual_cost, active_count, next_due_sub = process_user_subscriptions(raw_subs)
 
     conn.close()
     return render_template(
@@ -2168,27 +2481,14 @@ def subscription_log_expense(sub_id):
             if 'T' in curr_due_str:
                 curr_due_str = curr_due_str.split('T')[0]
             curr_due = datetime.strptime(curr_due_str, '%Y-%m-%d').date()
-
             bcycle = str(sub['billing_cycle'] or 'monthly').lower()
-            if bcycle == 'yearly':
-                new_due = curr_due.replace(year=curr_due.year + 1)
-            elif bcycle == 'weekly':
-                new_due = curr_due + timedelta(days=7)
-            else:
-                month = curr_due.month + 1
-                year = curr_due.year
-                if month > 12:
-                    month = 1
-                    year += 1
-                import calendar
-                day = min(curr_due.day, calendar.monthrange(year, month)[1])
-                new_due = date(year, month, day)
-            new_due_str = new_due.strftime('%Y-%m-%d')
+            new_due_str = advance_subscription_due_date(curr_due, bcycle)
         except Exception:
             new_due_str = (date.today() + timedelta(days=30)).strftime('%Y-%m-%d')
 
         conn.execute("UPDATE subscriptions SET next_due_date = ? WHERE id = ?", (new_due_str, sub['id']))
         conn.commit()
+        invalidate_dashboard_cache(user['id'])
         flash(f"Successfully recorded ₹{amt:,.0f} payment for {sub_name} into expenses! Next renewal due: {new_due_str}.", "success")
     except Exception as e:
         conn.rollback()

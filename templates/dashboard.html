@@ -182,9 +182,27 @@
                 <i class="fa-solid fa-arrows-rotate"></i> {{ active_subs_count }} Active
             </a>
         </div>
-        <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 10px; display: flex; align-items: center; justify-content: space-between;">
-            <span>Streaming, Cloud, Utilities</span>
-            <a href="{{ url_for('subscriptions') }}" style="color: var(--accent-orange); font-weight: 600;">View Bills &rarr;</a>
+        <div style="font-size: 0.76rem; color: var(--text-muted); margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+            {% if next_due_sub and (next_due_sub.due_status in ['overdue', 'due_today', 'upcoming']) %}
+                {% if next_due_sub.due_status == 'overdue' %}
+                <span style="color: #ef4444; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
+                    <i class="fa-solid fa-triangle-exclamation"></i> {{ next_due_sub.name }} overdue by {{ next_due_sub.days_until|abs }}d
+                </span>
+                {% elif next_due_sub.due_status == 'due_today' %}
+                <span style="color: #f97316; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
+                    <i class="fa-solid fa-bell"></i> {{ next_due_sub.name }} due today
+                </span>
+                {% elif next_due_sub.due_status == 'upcoming' %}
+                <span style="color: #fb923c; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
+                    <i class="fa-regular fa-clock"></i> {{ next_due_sub.name }} due in {{ next_due_sub.days_until }}d
+                </span>
+                {% endif %}
+            {% elif active_subs_count > 0 and next_due_sub %}
+            <span style="color: var(--text-dim);">All bills up to date</span>
+            {% else %}
+            <span style="color: var(--text-dim);">No Bills Due</span>
+            {% endif %}
+            <a href="{{ url_for('subscriptions') }}" style="color: var(--accent-orange); font-weight: 600; white-space: nowrap;">View Bills &rarr;</a>
         </div>
     </div>
 

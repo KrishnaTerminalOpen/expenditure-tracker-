@@ -13,8 +13,9 @@
             </span>
             <span style="font-size: 0.78rem; color: var(--text-dim);">Automated Renewal Tracking</span>
         </div>
-        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
-            Subscriptions & Fixed Bills 🔄
+        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2; display: flex; align-items: center; gap: 10px;">
+            <span>Subscriptions & Fixed Bills</span>
+            <i class="fa-solid fa-arrows-rotate" style="color: var(--accent-orange); font-size: 1.3rem;"></i>
         </h1>
         <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
             Monitor recurring memberships, cloud servers, utilities, and auto-renewals with instant ledger logging.
@@ -82,7 +83,7 @@
     <!-- Card 4: Next Upcoming Due Payment -->
     <div class="kpi-card kpi-copper">
         <div class="kpi-header">
-            <span class="kpi-title">Next Upcoming Due</span>
+            <span class="kpi-title">Next Due Bill</span>
             <div class="kpi-icon icon-copper">
                 <i class="fa-regular fa-bell"></i>
             </div>
@@ -92,7 +93,23 @@
         </div>
         <div class="kpi-sub" style="color: #fb923c;">
             {% if next_due_sub %}
-            <span>₹{{ "{:,.0f}".format(next_due_sub['amount']) }} • Due {{ next_due_sub['next_due_date'] }}</span>
+                {% if next_due_sub.due_status == 'overdue' %}
+                <span style="color: #ef4444; font-weight: 600;">
+                    <i class="fa-solid fa-triangle-exclamation"></i> ₹{{ "{:,.0f}".format(next_due_sub['amount']) }} • Overdue by {{ next_due_sub['days_until']|abs }}d
+                </span>
+                {% elif next_due_sub.due_status == 'due_today' %}
+                <span style="color: #f97316; font-weight: 600;">
+                    <i class="fa-solid fa-bell"></i> ₹{{ "{:,.0f}".format(next_due_sub['amount']) }} • Due Today!
+                </span>
+                {% elif next_due_sub.due_status == 'upcoming' %}
+                <span style="color: #fb923c; font-weight: 600;">
+                    <i class="fa-regular fa-clock"></i> ₹{{ "{:,.0f}".format(next_due_sub['amount']) }} • Due in {{ next_due_sub['days_until'] }} days
+                </span>
+                {% else %}
+                <span style="color: #10b981;">
+                    <i class="fa-regular fa-calendar-check"></i> ₹{{ "{:,.0f}".format(next_due_sub['amount']) }} • Due {{ next_due_sub['next_due_date'] }}
+                </span>
+                {% endif %}
             {% else %}
             <span>All bills up to date</span>
             {% endif %}
@@ -150,13 +167,19 @@
             <!-- Due Date & Days Remaining Indicator -->
             <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; margin-bottom: 16px;">
                 <span style="color: var(--text-dim);">
-                    <i class="fa-regular fa-calendar-clock" style="margin-right: 4px;"></i> Due: <strong>{{ sub.next_due_date }}</strong>
+                    <i class="fa-regular fa-calendar-check" style="margin-right: 4px;"></i> Due: <strong>{{ sub.next_due_date }}</strong>
                 </span>
-                <span style="font-weight: 600; color: {{ '#f97316' if sub.days_until <= 3 else '#10b981' }}; background: {{ 'rgba(249, 115, 22, 0.12)' if sub.days_until <= 3 else 'rgba(16, 185, 129, 0.1)' }}; padding: 2px 8px; border-radius: 8px;">
-                    {% if sub.days_until == 0 %}
-                    Due Today!
-                    {% elif sub.days_until < 0 %}
-                    Overdue by {{ sub.days_until|abs }}d
+                <span style="font-weight: 600; padding: 2px 8px; border-radius: 8px; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;
+                    {% if sub.due_status == 'overdue' %}color: #ef4444; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3);
+                    {% elif sub.due_status == 'due_today' %}color: #f97316; background: rgba(249, 115, 22, 0.15); border: 1px solid rgba(249, 115, 22, 0.3);
+                    {% elif sub.due_status == 'upcoming' %}color: #fb923c; background: rgba(251, 146, 60, 0.15); border: 1px solid rgba(251, 146, 60, 0.3);
+                    {% else %}color: #10b981; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25);{% endif %}">
+                    {% if sub.due_status == 'overdue' %}
+                    <i class="fa-solid fa-triangle-exclamation"></i> Overdue by {{ sub.days_until|abs }}d
+                    {% elif sub.due_status == 'due_today' %}
+                    <i class="fa-solid fa-bell"></i> Due Today!
+                    {% elif sub.due_status == 'upcoming' %}
+                    <i class="fa-regular fa-clock"></i> Due in {{ sub.days_until }}d
                     {% else %}
                     In {{ sub.days_until }} days
                     {% endif %}

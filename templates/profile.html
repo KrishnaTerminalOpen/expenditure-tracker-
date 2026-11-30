@@ -33,19 +33,12 @@
         <h3 style="font-size: 1.3rem; font-weight: 800; letter-spacing: -0.015em; margin-bottom: 3px; color: var(--text-main);">{{ user.name }}</h3>
         <p style="font-size: 0.84rem; color: var(--text-dim); margin-bottom: 12px; font-family: var(--font-mono);">{{ user.email }}</p>
 
-        <!-- Gender Detection Smart Pill -->
-        {% if user_gender == 'boy' %}
-        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.74rem; font-weight: 700; color: #60a5fa; background: rgba(59, 130, 246, 0.16); border: 1px solid rgba(59, 130, 246, 0.35); padding: 4px 12px; border-radius: 20px; margin-bottom: 18px; box-shadow: 0 0 14px rgba(59, 130, 246, 0.2);">
-            <i class="fa-solid fa-mars"></i> Boy Profile (Custom Avatar)
+        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.74rem; font-weight: 700; color: var(--accent-orange); background: rgba(249, 115, 22, 0.12); border: 1px solid rgba(249, 115, 22, 0.3); padding: 4px 12px; border-radius: 20px; margin-bottom: 18px;">
+            <i class="fa-solid fa-user-shield"></i> Personal Account
         </span>
-        {% else %}
-        <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.74rem; font-weight: 700; color: #f472b6; background: rgba(236, 72, 153, 0.16); border: 1px solid rgba(236, 72, 153, 0.35); padding: 4px 12px; border-radius: 20px; margin-bottom: 18px; box-shadow: 0 0 14px rgba(236, 72, 153, 0.2);">
-            <i class="fa-solid fa-venus"></i> Girl Profile (Custom Avatar)
-        </span>
-        {% endif %}
 
         <button type="button" onclick="openModal('avatarModal')" class="btn-outline" style="font-size: 0.8rem; padding: 8px 16px; border-radius: 10px; width: 100%; justify-content: center; margin-bottom: 22px; font-weight: 600;">
-            <i class="fa-solid fa-wand-magic-sparkles" style="color: var(--accent-orange); margin-right: 6px;"></i> Change Avatar
+            <i class="fa-solid fa-camera" style="color: var(--accent-orange); margin-right: 6px;"></i> Change Avatar
         </button>
 
         <!-- Sleek Mini Stat Capsules -->
@@ -88,16 +81,8 @@
             <input type="hidden" name="avatar" id="selectedAvatarInput" value="{{ user.avatar }}">
 
             <div class="form-group">
-                <label style="display: flex; justify-content: space-between; align-items: center;">
-                    <span>Full Name</span>
-                    <span style="font-size: 0.72rem; color: var(--accent-orange); font-weight: 500;">
-                        <i class="fa-solid fa-robot"></i> Smart gender detection enabled
-                    </span>
-                </label>
+                <label>Full Name</label>
                 <input type="text" name="name" id="userNameInput" value="{{ user.name }}" required class="form-input" placeholder="e.g. Krishna Sahu">
-                <span style="font-size: 0.72rem; color: var(--text-dim); margin-top: 4px; display: block;">
-                    Boy names automatically receive distinct boy avatars; girl names automatically receive distinct girl avatars.
-                </span>
             </div>
 
             <div class="form-group">
@@ -168,10 +153,10 @@
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px;">
             <div>
                 <h3 style="font-size: 1.25rem; font-weight: 800; display: flex; align-items: center; gap: 8px; letter-spacing: -0.01em;">
-                    <i class="fa-solid fa-user-astronaut" style="color: var(--accent-orange);"></i> Choose Profile Avatar
+                    <i class="fa-solid fa-camera" style="color: var(--accent-orange);"></i> Update Profile Avatar
                 </h3>
                 <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 3px;">
-                    Select from handpicked boy & girl avatars or enter a custom photo link
+                    Choose an initials avatar, upload a photo, or paste an image link
                 </p>
             </div>
             <button type="button" onclick="closeModal('avatarModal')" style="background: none; border: none; color: var(--text-dim); font-size: 1.1rem; cursor: pointer; padding: 4px;">
@@ -181,17 +166,17 @@
 
         <!-- Tab Switcher -->
         <div style="display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px;">
-            <button type="button" id="tabBtnBoys" onclick="switchAvatarTab('boys')"
-                    class="btn-outline" style="font-size: 0.82rem; padding: 7px 14px; border-radius: 8px; {% if user_gender == 'boy' %}background: rgba(59, 130, 246, 0.18); border-color: #3b82f6; color: white;{% endif %}">
-                <i class="fa-solid fa-mars" style="color: #60a5fa;"></i> Boys ({{ all_avatars.boys|length }})
+            <button type="button" id="tabBtnInitials" onclick="switchAvatarTab('initials')"
+                    class="btn-outline" style="font-size: 0.82rem; padding: 7px 14px; border-radius: 8px; background: rgba(249, 115, 22, 0.18); border-color: var(--accent-orange); color: white;">
+                <i class="fa-solid fa-font" style="color: var(--accent-orange);"></i> Initials Avatar
             </button>
-            <button type="button" id="tabBtnGirls" onclick="switchAvatarTab('girls')"
-                    class="btn-outline" style="font-size: 0.82rem; padding: 7px 14px; border-radius: 8px; {% if user_gender == 'girl' %}background: rgba(236, 72, 153, 0.18); border-color: #ec4899; color: white;{% endif %}">
-                <i class="fa-solid fa-venus" style="color: #f472b6;"></i> Girls ({{ all_avatars.girls|length }})
+            <button type="button" id="tabBtnUpload" onclick="switchAvatarTab('upload')"
+                    class="btn-outline" style="font-size: 0.82rem; padding: 7px 14px; border-radius: 8px;">
+                <i class="fa-solid fa-arrow-up-from-bracket" style="color: #60a5fa;"></i> Upload Photo
             </button>
             <button type="button" id="tabBtnCustom" onclick="switchAvatarTab('custom')"
                     class="btn-outline" style="font-size: 0.82rem; padding: 7px 14px; border-radius: 8px;">
-                <i class="fa-solid fa-link" style="color: #10b981;"></i> Custom Link
+                <i class="fa-solid fa-link" style="color: #10b981;"></i> Image URL
             </button>
         </div>
 
@@ -210,48 +195,36 @@
             </span>
         </div>
 
-        <!-- Boys Avatar Gallery Panel -->
-        <div id="tabPanelBoys" style="display: {% if user_gender == 'boy' %}block{% else %}none{% endif %};">
-            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 12px; max-height: 270px; overflow-y: auto; padding: 6px 4px;">
-                {% for av_url in all_avatars.boys %}
-                <div class="avatar-option-card {% if user.avatar == av_url %}active-avatar{% endif %}"
-                     onclick="selectAvatar('{{ av_url }}', this)"
-                     title="Select Boy Avatar #{{ loop.index }}"
-                     style="position: relative; cursor: pointer; text-align: center; border-radius: 50%; padding: 3px;">
-                    <img src="{{ av_url }}" alt="Boy Avatar"
-                         style="width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 2.5px solid transparent; transition: all 0.2s ease;">
-                    <div class="avatar-check-badge" style="display: {% if user.avatar == av_url %}flex{% else %}none{% endif %}; position: absolute; top: 0; right: 4px; width: 20px; height: 20px; background: #10b981; border: 2px solid #131929; border-radius: 50%; align-items: center; justify-content: center; color: white; font-size: 0.65rem;">
-                        <i class="fa-solid fa-check"></i>
-                    </div>
-                </div>
-                {% endfor %}
+        <!-- Tab 1: Initials Avatar -->
+        <div id="tabPanelInitials" style="display: block; padding: 6px 0;">
+            <p style="font-size: 0.84rem; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
+                Generate a clean, high-resolution SVG avatar dynamically created from your initials with a dark fintech gradient:
+            </p>
+            <div style="display: flex; gap: 10px; align-items: center;">
+                <button type="button" onclick="generateInitialsPreview()" class="btn-primary" style="font-size: 0.82rem; padding: 9px 18px;">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> Use My Name Initials
+                </button>
+                <span style="font-size: 0.75rem; color: var(--text-dim);">Crisp vector, privacy-first & instant</span>
             </div>
         </div>
 
-        <!-- Girls Avatar Gallery Panel -->
-        <div id="tabPanelGirls" style="display: {% if user_gender == 'girl' %}block{% else %}none{% endif %};">
-            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 12px; max-height: 270px; overflow-y: auto; padding: 6px 4px;">
-                {% for av_url in all_avatars.girls %}
-                <div class="avatar-option-card {% if user.avatar == av_url %}active-avatar{% endif %}"
-                     onclick="selectAvatar('{{ av_url }}', this)"
-                     title="Select Girl Avatar #{{ loop.index }}"
-                     style="position: relative; cursor: pointer; text-align: center; border-radius: 50%; padding: 3px;">
-                    <img src="{{ av_url }}" alt="Girl Avatar"
-                         style="width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 2.5px solid transparent; transition: all 0.2s ease;">
-                    <div class="avatar-check-badge" style="display: {% if user.avatar == av_url %}flex{% else %}none{% endif %}; position: absolute; top: 0; right: 4px; width: 20px; height: 20px; background: #10b981; border: 2px solid #131929; border-radius: 50%; align-items: center; justify-content: center; color: white; font-size: 0.65rem;">
-                        <i class="fa-solid fa-check"></i>
-                    </div>
-                </div>
-                {% endfor %}
+        <!-- Tab 2: Upload Photo -->
+        <div id="tabPanelUpload" style="display: none; padding: 6px 0;">
+            <div class="form-group" style="margin-bottom: 10px;">
+                <label>Select Photo from Device</label>
+                <input type="file" id="avatarFileInput" accept="image/*" class="form-input" onchange="handleAvatarFileUpload(event)" style="padding: 8px;">
+                <span style="font-size: 0.72rem; color: var(--text-dim); margin-top: 4px; display: block;">
+                    Supports PNG, JPG, WEBP. Cropped and optimized square automatically.
+                </span>
             </div>
         </div>
 
-        <!-- Custom Image URL Panel -->
-        <div id="tabPanelCustom" style="display: none; padding: 10px 0;">
-            <div class="form-group">
-                <label>Direct Image / Unsplash / Gravatar URL</label>
+        <!-- Tab 3: Custom Image URL -->
+        <div id="tabPanelCustom" style="display: none; padding: 6px 0;">
+            <div class="form-group" style="margin-bottom: 10px;">
+                <label>Direct Image URL</label>
                 <div style="display: flex; gap: 8px;">
-                    <input type="url" id="customAvatarInput" placeholder="https://images.unsplash.com/photo-..." class="form-input" style="flex: 1;">
+                    <input type="url" id="customAvatarInput" placeholder="https://example.com/photo.jpg" class="form-input" style="flex: 1;">
                     <button type="button" onclick="previewCustomUrl()" class="btn-outline" style="white-space: nowrap;">
                         <i class="fa-solid fa-eye"></i> Preview
                     </button>
@@ -335,49 +308,95 @@
 <script>
     let currentSelectedAvatar = "{{ user.avatar }}";
 
+    function makeInitialsSvg(name, email) {
+        const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+        let initials = 'SW';
+        if (parts.length === 1) {
+            initials = parts[0].slice(0, 2).toUpperCase();
+        } else if (parts.length > 1) {
+            initials = (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+        }
+        const palette = [
+            ["#f97316", "#ea580c"],
+            ["#3b82f6", "#1d4ed8"],
+            ["#10b981", "#047857"],
+            ["#8b5cf6", "#6d28d9"],
+            ["#ec4899", "#be185d"],
+            ["#06b6d4", "#0e7490"]
+        ];
+        const key = (name || '') + (email || '');
+        let sum = 0;
+        for (let i = 0; i < key.length; i++) sum += key.charCodeAt(i);
+        const idx = key.length ? (sum % palette.length) : 0;
+        const [c1, c2] = palette[idx];
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><defs><linearGradient id="avGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><circle cx="50" cy="50" r="50" fill="url(#avGrad)"/><text x="50" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="38" font-weight="800" fill="#ffffff" text-anchor="middle" dominant-baseline="middle" letter-spacing="1">${initials}</text></svg>`;
+        return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+    }
+
     function switchAvatarTab(tab) {
-        document.getElementById('tabPanelBoys').style.display = (tab === 'boys') ? 'block' : 'none';
-        document.getElementById('tabPanelGirls').style.display = (tab === 'girls') ? 'block' : 'none';
+        document.getElementById('tabPanelInitials').style.display = (tab === 'initials') ? 'block' : 'none';
+        document.getElementById('tabPanelUpload').style.display = (tab === 'upload') ? 'block' : 'none';
         document.getElementById('tabPanelCustom').style.display = (tab === 'custom') ? 'block' : 'none';
 
         // Update button states
-        const boysBtn = document.getElementById('tabBtnBoys');
-        const girlsBtn = document.getElementById('tabBtnGirls');
+        const initBtn = document.getElementById('tabBtnInitials');
+        const upBtn = document.getElementById('tabBtnUpload');
         const customBtn = document.getElementById('tabBtnCustom');
 
-        boysBtn.style.background = (tab === 'boys') ? 'rgba(59, 130, 246, 0.18)' : '';
-        boysBtn.style.borderColor = (tab === 'boys') ? '#3b82f6' : '';
-        boysBtn.style.color = (tab === 'boys') ? 'white' : '';
+        initBtn.style.background = (tab === 'initials') ? 'rgba(249, 115, 22, 0.18)' : '';
+        initBtn.style.borderColor = (tab === 'initials') ? 'var(--accent-orange)' : '';
+        initBtn.style.color = (tab === 'initials') ? 'white' : '';
 
-        girlsBtn.style.background = (tab === 'girls') ? 'rgba(236, 72, 153, 0.18)' : '';
-        girlsBtn.style.borderColor = (tab === 'girls') ? '#ec4899' : '';
-        girlsBtn.style.color = (tab === 'girls') ? 'white' : '';
+        upBtn.style.background = (tab === 'upload') ? 'rgba(59, 130, 246, 0.18)' : '';
+        upBtn.style.borderColor = (tab === 'upload') ? '#3b82f6' : '';
+        upBtn.style.color = (tab === 'upload') ? 'white' : '';
 
         customBtn.style.background = (tab === 'custom') ? 'rgba(16, 185, 129, 0.18)' : '';
         customBtn.style.borderColor = (tab === 'custom') ? '#10b981' : '';
         customBtn.style.color = (tab === 'custom') ? 'white' : '';
     }
 
-    function selectAvatar(url, cardElem) {
-        currentSelectedAvatar = url;
+    function generateInitialsPreview() {
+        const nameInput = document.getElementById('userNameInput');
+        const name = (nameInput ? nameInput.value : '') || "{{ user.name }}";
+        const email = "{{ user.email }}";
+        const svgData = makeInitialsSvg(name, email);
+        currentSelectedAvatar = svgData;
+        document.getElementById('modalPreviewAvatar').src = svgData;
+        document.getElementById('selectedAvatarLabel').textContent = 'Initials Avatar (' + (name || 'SpendWise') + ')';
+    }
 
-        // Deselect all cards across both tabs
-        document.querySelectorAll('.avatar-option-card').forEach(card => {
-            card.classList.remove('active-avatar');
-            const badge = card.querySelector('.avatar-check-badge');
-            if (badge) badge.style.display = 'none';
-        });
-
-        // Activate current card
-        if (cardElem) {
-            cardElem.classList.add('active-avatar');
-            const badge = cardElem.querySelector('.avatar-check-badge');
-            if (badge) badge.style.display = 'flex';
+    function handleAvatarFileUpload(event) {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            alert('Please select a valid image file (JPG, PNG, WEBP).');
+            return;
         }
-
-        // Live update previews
-        document.getElementById('modalPreviewAvatar').src = url;
-        document.getElementById('selectedAvatarLabel').textContent = 'Selected Gallery Photo';
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const img = new Image();
+            img.onload = function() {
+                const canvas = document.createElement('canvas');
+                const size = 200;
+                canvas.width = size;
+                canvas.height = size;
+                const ctx = canvas.getContext('2d');
+                
+                // Center crop square
+                const minDim = Math.min(img.width, img.height);
+                const sx = (img.width - minDim) / 2;
+                const sy = (img.height - minDim) / 2;
+                ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+                
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+                currentSelectedAvatar = dataUrl;
+                document.getElementById('modalPreviewAvatar').src = dataUrl;
+                document.getElementById('selectedAvatarLabel').textContent = 'Uploaded Photo (' + file.name + ')';
+            };
+            img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
     }
 
     function previewCustomUrl() {
@@ -402,6 +421,8 @@
         // Update top navbar avatar
         const navImg = document.getElementById('globalUserAvatar');
         if (navImg) navImg.src = currentSelectedAvatar;
+
+        closeModal('avatarModal');
 
         // Automatically submit preferences form to persist immediately
         document.getElementById('profilePreferencesForm').submit();

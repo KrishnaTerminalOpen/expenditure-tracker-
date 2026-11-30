@@ -30,7 +30,7 @@
     <div class="card" style="position: relative; display: flex; flex-direction: column; justify-content: space-between; border-left: 4px solid {{ cat.color }};">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
             <div style="width: 40px; height: 40px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); display: flex; align-items: center; justify-content: center; color: {{ cat.color }}; font-size: 1.1rem;">
-                <i class="fa-solid fa-{{ cat.icon }}"></i>
+                <i class="fa-solid fa-{{ cat.icon|fa_icon }}"></i>
             </div>
             <form action="{{ url_for('delete_category', cat_id=cat.id) }}" method="POST" onsubmit="return confirm('Delete this category?');">
                 <button type="submit" style="background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 0.8rem;" title="Delete Category">
@@ -71,7 +71,7 @@
         </span>
         {% endif %}
         <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); display: flex; align-items: center; justify-content: center; margin: 0 auto 12px auto; color: var(--accent-orange); font-size: 1.2rem;">
-            <i class="fa-solid fa-{{ pm.icon }}"></i>
+            <i class="fa-solid fa-{{ pm.icon|fa_icon }}"></i>
         </div>
         <div style="font-size: 0.85rem; font-weight: 700; margin-bottom: 2px;">{{ pm.name }}</div>
         <span style="font-size: 0.7rem; color: var(--text-dim);">{{ pm.usage_count }} transactions</span>
@@ -113,6 +113,7 @@
                         <option value="graduation-cap">graduation-cap (Education)</option>
                         <option value="plane">plane (Travel)</option>
                         <option value="dumbbell">dumbbell (Fitness)</option>
+                        <option value="layer-group">layer-group (Others)</option>
                         <option value="tag">tag (Other)</option>
                     </select>
                 </div>
@@ -150,11 +151,12 @@
             <div class="form-group">
                 <label>Icon Style</label>
                 <select name="icon" class="form-select">
-                    <option value="smartphone">smartphone (UPI / Mobile App)</option>
-                    <option value="credit-card">credit-card</option>
-                    <option value="banknote">banknote (Cash)</option>
+                    <option value="mobile-screen">mobile-screen (UPI / Mobile App)</option>
+                    <option value="credit-card">credit-card (Card)</option>
+                    <option value="money-bill-wave">money-bill-wave (Cash)</option>
                     <option value="landmark">landmark (Bank Transfer)</option>
                     <option value="wallet">wallet (Digital Wallet)</option>
+                    <option value="ellipsis">ellipsis (Others)</option>
                 </select>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">

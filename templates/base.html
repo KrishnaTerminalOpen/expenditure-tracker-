@@ -134,9 +134,9 @@
                         <input type="text" placeholder="Search expenses, commands..." readonly style="cursor: pointer;">
                         <span class="search-bar-cmd-badge">Ctrl+K</span>
                     </div>
-                    <div class="live-sync-pill" title="Real-time financial synchronization active">
-                        <span class="pulse-dot-green"></span>
-                        <span>Live Sync</span>
+                    <div class="live-sync-pill" id="globalLiveSyncPill" title="Real-time financial synchronization active">
+                        <span class="pulse-dot-green" id="globalLiveSyncDot"></span>
+                        <span id="globalLiveSyncText">Live Sync</span>
                     </div>
                 </div>
 
@@ -1284,6 +1284,74 @@
                 playSuccessSound();
                 fireConfetti();
             }
+
+            // Real-time Live Sync badge manager (online / offline / syncing)
+            (function() {
+                const pill = document.getElementById('globalLiveSyncPill');
+                const dot = document.getElementById('globalLiveSyncDot');
+                const text = document.getElementById('globalLiveSyncText');
+                if (!pill || !dot || !text) return;
+
+                let activeRequests = 0;
+
+                function updateSyncStatus() {
+                    if (!navigator.onLine) {
+                        pill.className = 'live-sync-pill is-offline';
+                        pill.title = 'Offline - No Internet Connection';
+                        dot.className = 'pulse-dot-red';
+                        text.textContent = 'Offline';
+                    } else if (activeRequests > 0) {
+                        pill.className = 'live-sync-pill is-syncing';
+                        pill.title = 'Syncing financial data...';
+                        dot.className = 'pulse-dot-blue';
+                        text.textContent = 'Syncing...';
+                    } else {
+                        pill.className = 'live-sync-pill';
+                        pill.title = 'Real-time financial synchronization active';
+                        dot.className = 'pulse-dot-green';
+                        text.textContent = 'Live Sync';
+                    }
+                }
+
+                window.addEventListener('online', updateSyncStatus);
+                window.addEventListener('offline', updateSyncStatus);
+
+                const originalFetch = window.fetch;
+                if (originalFetch) {
+                    window.fetch = async function(...args) {
+                        activeRequests++;
+                        updateSyncStatus();
+                        try {
+                            return await originalFetch.apply(this, args);
+                        } finally {
+                            activeRequests = Math.max(0, activeRequests - 1);
+                            updateSyncStatus();
+                        }
+                    };
+                }
+
+                const origOpen = XMLHttpRequest.prototype.open;
+                const origSend = XMLHttpRequest.prototype.send;
+                if (origOpen && origSend) {
+                    XMLHttpRequest.prototype.open = function(...args) {
+                        this._tracked = true;
+                        return origOpen.apply(this, args);
+                    };
+                    XMLHttpRequest.prototype.send = function(...args) {
+                        if (this._tracked) {
+                            activeRequests++;
+                            updateSyncStatus();
+                            this.addEventListener('loadend', () => {
+                                activeRequests = Math.max(0, activeRequests - 1);
+                                updateSyncStatus();
+                            }, { once: true });
+                        }
+                        return origSend.apply(this, args);
+                    };
+                }
+
+                updateSyncStatus();
+            })();
         });
     </script>
     {% block scripts %}{% endblock %}
