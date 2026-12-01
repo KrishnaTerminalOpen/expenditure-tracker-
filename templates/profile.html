@@ -263,6 +263,55 @@
     </div>
 </div>
 
+<!-- Developer API Keys Card -->
+<div class="card" style="margin-top: 24px; border-top: 3px solid #3b82f6;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+        <div>
+            <h3 style="font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-key" style="color: #60a5fa;"></i> Personal API Keys
+            </h3>
+            <span style="font-size: 0.76rem; color: var(--text-dim);">Authenticate with the SpendWise REST API using <code>Authorization: Bearer &lt;key&gt;</code></span>
+        </div>
+        <a href="/api/docs" target="_blank" class="btn-outline" style="font-size: 0.78rem; padding: 6px 12px; text-decoration: none;">
+            <i class="fa-solid fa-book-open" style="color: #38bdf8;"></i> Open Swagger Docs (/api/docs)
+        </a>
+    </div>
+
+    {% if new_api_key %}
+    <div style="padding: 12px 14px; border-radius: 10px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); margin-bottom: 14px;">
+        <div style="font-size: 0.8rem; font-weight: 700; color: #34d399; margin-bottom: 4px;">
+            <i class="fa-solid fa-circle-check"></i> API Key Created: {{ new_api_key.name }} (copy now — shown once)
+        </div>
+        <code style="font-family: var(--font-mono); font-size: 0.84rem; color: #fff; word-break: break-all;">{{ new_api_key.raw_key }}</code>
+    </div>
+    {% endif %}
+
+    <form action="{{ url_for('create_api_key') }}" method="POST" style="display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap;">
+        <input type="text" name="key_name" required class="form-input" placeholder="e.g. Portfolio Dashboard Script" style="flex: 1; min-width: 220px;">
+        <button type="submit" class="btn-primary" style="font-size: 0.82rem;">
+            <i class="fa-solid fa-plus"></i> Generate API Key
+        </button>
+    </form>
+
+    {% if not api_keys %}
+    <p style="font-size: 0.82rem; color: var(--text-dim);">No active API keys. Generate one above to integrate external scripts or apps.</p>
+    {% else %}
+    <div style="display: flex; flex-direction: column; gap: 8px;">
+        {% for k in api_keys %}
+        <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+            <div>
+                <div style="font-weight: 700; font-size: 0.86rem;">{{ k.name }} <code style="font-size: 0.74rem; color: #60a5fa; margin-left: 6px;">{{ k.key_prefix }}...</code></div>
+                <div style="font-size: 0.72rem; color: var(--text-dim);">Created: {{ k.created_at }} • Last used: {{ k.last_used_at or 'Never' }}</div>
+            </div>
+            <form action="{{ url_for('revoke_api_key', key_id=k.id) }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn-outline" style="font-size: 0.74rem; padding: 4px 10px; color: #ef4444;">Revoke</button>
+            </form>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+
 <!-- Security Audit Log Card -->
 <div class="card" style="margin-top: 24px;">
     <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">

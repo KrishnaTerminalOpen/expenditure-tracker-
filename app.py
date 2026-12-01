@@ -516,9 +516,9 @@ def enforce_compulsory_budget():
     if request.path.startswith('/static'):
         return None
 
-    # CSRF protection for state-changing requests (skipped only in unit test mode)
+    # CSRF protection for state-changing requests (skipped for stateless API v1 key endpoints & test mode)
     if request.method in ('POST', 'PUT', 'DELETE') and not app.config.get('TESTING'):
-        if request.path != '/auth/google':
+        if request.path != '/auth/google' and not request.path.startswith('/api/v1/'):
             sent_token = (
                 request.headers.get('X-CSRF-Token')
                 or request.form.get('csrf_token')
@@ -1213,6 +1213,10 @@ def profile():
 
     has_password = bool(user['password_hash'] and not str(user['password_hash']).startswith('google_oauth_'))
     two_factor_enabled = int(user['two_factor_enabled'] or 0) == 1
+    api_keys = conn.execute(
+        "SELECT id, name, key_prefix, created_at, last_used_at FROM api_keys WHERE user_id = ? AND is_revoked = 0 ORDER BY id DESC",
+        (user['id'],)
+    ).fetchall()
     conn.close()
     return render_template(
         'profile.html',
@@ -1224,8 +1228,52 @@ def profile():
         audit_logs=audit_logs,
         has_password=has_password,
         two_factor_enabled=two_factor_enabled,
-        new_backup_codes=session.pop('new_backup_codes', None)
+        new_backup_codes=session.pop('new_backup_codes', None),
+        api_keys=api_keys,
+        new_api_key=session.pop('new_api_key', None)
     )
+
+
+@app.route('/profile/api-keys/create', methods=['POST'])
+@login_required
+def create_api_key():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    name = request.form.get('key_name', '').strip()[:60] or 'Personal API Key'
+    raw_key = f"sw_live_{secrets.token_urlsafe(24)}"
+    key_prefix = raw_key[:14]
+    import hashlib
+    key_hash = hashlib.sha256(raw_key.encode('utf-8')).hexdigest()
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO api_keys (user_id, name, key_prefix, key_hash) VALUES (?, ?, ?, ?)",
+        (user['id'], name, key_prefix, key_hash)
+    )
+    log_audit_event(conn, user['id'], 'API_KEY_CREATED', f'Created API key "{name}" ({key_prefix}...)', ip_addr)
+    conn.commit()
+    conn.close()
+    session['new_api_key'] = {"name": name, "raw_key": raw_key}
+    flash(f"API key '{name}' created! Copy it now — it will not be shown again.", "success")
+    return redirect(url_for('profile'))
+
+
+@app.route('/profile/api-keys/revoke/<int:key_id>', methods=['POST'])
+@login_required
+def revoke_api_key(key_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+    conn.execute("UPDATE api_keys SET is_revoked = 1 WHERE id = ? AND user_id = ?", (key_id, user['id']))
+    log_audit_event(conn, user['id'], 'API_KEY_REVOKED', f'Revoked API key #{key_id}', ip_addr)
+    conn.commit()
+    conn.close()
+    flash("API key revoked.", "info")
+    return redirect(url_for('profile'))
 
 
 @app.route('/profile/2fa/setup', methods=['POST'])
@@ -1424,6 +1472,7 @@ def delete_account():
         cursor.execute("DELETE FROM payment_methods WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM user_sessions WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM audit_logs WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM api_keys WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM users WHERE id = ?", (uid,))
         conn.commit()
     except Exception as e:
@@ -5273,6 +5322,265 @@ def api_sync_offline_expenses():
         "duplicates": duplicates,
         "errors": errors
     })
+
+
+# ==========================================
+# MODULE 11: PUBLIC REST API v1 & OPENAPI DOCS
+# ==========================================
+
+def _authenticate_api_v1():
+    """Authenticates via Bearer / X-API-Key header or logged-in session."""
+    import hashlib
+    auth_hdr = request.headers.get('Authorization', '').strip()
+    raw_key = ''
+    if auth_hdr.lower().startswith('bearer '):
+        raw_key = auth_hdr[7:].strip()
+    elif request.headers.get('X-API-Key'):
+        raw_key = request.headers.get('X-API-Key', '').strip()
+
+    if raw_key:
+        key_hash = hashlib.sha256(raw_key.encode('utf-8')).hexdigest()
+        conn = get_db()
+        krow = conn.execute(
+            "SELECT k.id AS key_id, u.* FROM api_keys k JOIN users u ON k.user_id = u.id WHERE k.key_hash = ? AND k.is_revoked = 0",
+            (key_hash,)
+        ).fetchone()
+        if krow:
+            conn.execute("UPDATE api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?", (krow['key_id'],))
+            conn.commit()
+        conn.close()
+        return krow
+
+    # Fallback to active browser session (convenient for Swagger UI "Try it out")
+    return get_current_user()
+
+
+def api_v1_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = _authenticate_api_v1()
+        if not user:
+            return jsonify({"error": "Unauthorized. Provide a valid API key via 'Authorization: Bearer <key>' or 'X-API-Key'."}), 401
+        return fn(user, *args, **kwargs)
+    return wrapper
+
+
+@app.route('/api/v1/summary', methods=['GET'])
+@api_v1_required
+def api_v1_summary(user):
+    uid = user['id']
+    curr_month = date.today().strftime('%Y-%m')
+    conn = get_db()
+    spent = float(conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, curr_month)).fetchone()[0] or 0.0)
+    inc = float(conn.execute("SELECT COALESCE(SUM(amount), 0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_month)).fetchone()[0] or 0.0)
+    nw = float(conn.execute("SELECT COALESCE(SUM(current_balance), 0) FROM accounts WHERE user_id = ?", (uid,)).fetchone()[0] or 0.0)
+    conn.close()
+    budget = float(user['monthly_budget'] or 0.0)
+    return jsonify({
+        "month": curr_month,
+        "monthly_budget": round(budget, 2),
+        "total_expenses": round(spent, 2),
+        "remaining_budget": round(budget - spent, 2) if budget > 0 else 0.0,
+        "total_income": round(inc, 2),
+        "cash_flow": round(inc - spent, 2),
+        "net_worth": round(nw, 2)
+    })
+
+
+@app.route('/api/v1/expenses', methods=['GET', 'POST'])
+@api_v1_required
+def api_v1_expenses(user):
+    uid = user['id']
+    conn = get_db()
+    if request.method == 'GET':
+        try:
+            limit = max(1, min(int(request.args.get('limit', 25)), 100))
+        except (ValueError, TypeError):
+            limit = 25
+        cat = request.args.get('category', '').strip()
+        sql = "SELECT id, title, amount, category, payment_method, expense_date, notes, account_id FROM expenses WHERE user_id = ?"
+        params = [uid]
+        if cat:
+            sql += " AND LOWER(category) = LOWER(?)"
+            params.append(cat)
+        sql += " ORDER BY expense_date DESC, id DESC LIMIT ?"
+        params.append(limit)
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        conn.close()
+        return jsonify({"count": len(rows), "expenses": rows})
+
+    data = request.get_json(silent=True) or {}
+    title = str(data.get('title') or '').strip()[:120]
+    try:
+        amount = round(float(data.get('amount') or 0), 2)
+    except (ValueError, TypeError):
+        amount = 0.0
+    if not title or amount <= 0:
+        conn.close()
+        return jsonify({"error": "Valid 'title' and positive 'amount' are required."}), 400
+
+    category = str(data.get('category') or '').strip()
+    if not category:
+        category = get_categorizer_for_user(conn, uid).predict(title)['category']
+    payment_method = str(data.get('payment_method') or 'UPI').strip()
+    notes = str(data.get('notes') or '').strip()[:200]
+    exp_date = str(data.get('expense_date') or datetime.now().strftime('%Y-%m-%d %H:%M:%S')).strip()
+    if len(exp_date) == 10:
+        exp_date += " " + datetime.now().strftime('%H:%M:%S')
+
+    acc_id = data.get('account_id')
+    if acc_id:
+        arow = conn.execute("SELECT id FROM accounts WHERE id = ? AND user_id = ?", (int(acc_id), uid)).fetchone()
+        acc_id = arow['id'] if arow else None
+    if not acc_id:
+        arow = conn.execute("SELECT id FROM accounts WHERE user_id = ? ORDER BY is_default DESC, id ASC LIMIT 1", (uid,)).fetchone()
+        acc_id = arow['id'] if arow else None
+
+    cur = conn.execute(
+        "INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (uid, title, amount, category, payment_method, exp_date, notes, acc_id)
+    )
+    new_id = cur.lastrowid
+    conn.commit()
+    if acc_id:
+        sync_account_balance(acc_id, conn)
+    conn.close()
+    invalidate_dashboard_cache(uid)
+    return jsonify({
+        "id": new_id,
+        "title": title,
+        "amount": amount,
+        "category": category,
+        "payment_method": payment_method,
+        "expense_date": exp_date,
+        "account_id": acc_id
+    }), 201
+
+
+@app.route('/api/v1/expenses/<int:exp_id>', methods=['DELETE'])
+@api_v1_required
+def api_v1_delete_expense(user, exp_id):
+    uid = user['id']
+    conn = get_db()
+    row = conn.execute("SELECT id, account_id FROM expenses WHERE id = ? AND user_id = ?", (exp_id, uid)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"error": "Expense not found."}), 404
+    acc_id = row['account_id']
+    conn.execute("DELETE FROM expenses WHERE id = ? AND user_id = ?", (exp_id, uid))
+    conn.commit()
+    if acc_id:
+        sync_account_balance(acc_id, conn)
+    conn.close()
+    invalidate_dashboard_cache(uid)
+    return jsonify({"deleted": True, "id": exp_id})
+
+
+@app.route('/api/v1/accounts', methods=['GET'])
+@api_v1_required
+def api_v1_accounts(user):
+    conn = get_db()
+    rows = [dict(r) for r in conn.execute("SELECT id, name, type, opening_balance, current_balance, currency, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, id ASC", (user['id'],)).fetchall()]
+    conn.close()
+    return jsonify({"accounts": rows})
+
+
+@app.route('/api/v1/budget', methods=['GET'])
+@api_v1_required
+def api_v1_budget(user):
+    conn = get_db()
+    cats = [dict(r) for r in conn.execute("SELECT id, name, budget_limit FROM categories WHERE user_id = ?", (user['id'],)).fetchall()]
+    conn.close()
+    return jsonify({"monthly_budget": float(user['monthly_budget'] or 0.0), "categories": cats})
+
+
+@app.route('/api/openapi.json', methods=['GET'])
+def api_openapi_spec():
+    spec = {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "SpendWise Public REST API",
+            "version": "1.0.0",
+            "description": "Authenticated personal finance API powered by per-user API keys created in Profile."
+        },
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"},
+                "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"}
+            }
+        },
+        "security": [{"BearerAuth": []}, {"ApiKeyAuth": []}],
+        "paths": {
+            "/api/v1/summary": {
+                "get": {"summary": "Current month financial summary", "responses": {"200": {"description": "Summary metrics"}}}
+            },
+            "/api/v1/expenses": {
+                "get": {
+                    "summary": "List user expenses",
+                    "parameters": [
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 25}},
+                        {"name": "category", "in": "query", "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {"description": "List of expenses"}}
+                },
+                "post": {
+                    "summary": "Create a new expense",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["title", "amount"],
+                                    "properties": {
+                                        "title": {"type": "string", "example": "Coffee at Starbucks"},
+                                        "amount": {"type": "number", "example": 320},
+                                        "category": {"type": "string", "example": "Food & Dining"},
+                                        "payment_method": {"type": "string", "example": "UPI"},
+                                        "expense_date": {"type": "string", "example": "2026-12-01"}
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "responses": {"201": {"description": "Created"}}
+                }
+            },
+            "/api/v1/expenses/{exp_id}": {
+                "delete": {
+                    "summary": "Delete an expense by ID",
+                    "parameters": [{"name": "exp_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                    "responses": {"200": {"description": "Deleted"}}
+                }
+            },
+            "/api/v1/accounts": {
+                "get": {"summary": "List user accounts and balances", "responses": {"200": {"description": "Accounts list"}}}
+            },
+            "/api/v1/budget": {
+                "get": {"summary": "Get monthly and per-category budgets", "responses": {"200": {"description": "Budget limits"}}}
+            }
+        }
+    }
+    return jsonify(spec)
+
+
+@app.route('/api/docs', methods=['GET'])
+def api_swagger_docs():
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>SpendWise API Docs (Swagger)</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+</head>
+<body style="margin:0; background:#fafafa;">
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    SwaggerUIBundle({ url: '/api/openapi.json', dom_id: '#swagger-ui' });
+  </script>
+</body>
+</html>"""
 
 
 @app.errorhandler(500)

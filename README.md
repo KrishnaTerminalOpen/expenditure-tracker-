@@ -1,174 +1,125 @@
-# SpendWise - Intelligent Financial Operating System & Expense Tracker
+# SpendWise — Intelligent Personal Finance Operating System
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-myspendwise--app.vercel.app-f97316?style=for-the-badge&logo=vercel)](https://myspendwise-app.vercel.app)
 [![Python](https://img.shields.io/badge/Python-3.12-3b82f6?style=for-the-badge&logo=python)](https://python.org)
-[![Flask](https://img.shields.io/badge/Flask-3.1.x-10b981?style=for-the-badge&logo=flask)](https://flask.palletsprojects.com)
-[![Google Sign-In](https://img.shields.io/badge/Google%20Auth-Identity%20Services-ea4335?style=for-the-badge&logo=google)](https://developers.google.com/identity)
+[![Flask](https://img.shields.io/badge/Flask-3.x-10b981?style=for-the-badge&logo=flask)](https://flask.palletsprojects.com)
+[![OpenAPI](https://img.shields.io/badge/API%20Docs-Swagger%20OpenAPI%203.0-85ea2d?style=for-the-badge&logo=swagger)](https://myspendwise-app.vercel.app/api/docs)
 
-A full-stack, enterprise-grade personal expense intelligence platform and financial operating system built with **Python (Flask)** and modern glassmorphic web standards. SpendWise delivers real-time expense tracking, automated category pacing, Google OAuth 2.0 authentication, predictive month-end runway modeling, recurring subscription auditing, milestone savings targets, automated bank statement categorization, and instant PDF audit reports.
+SpendWise is a full-stack, offline-capable personal finance and expense intelligence web application built with **Python (Flask)**, **Turso LibSQL / SQLite**, and a dark-mode FinTech UI. It combines multi-account net worth tracking, AI natural-language assistance, hybrid ML smart categorization, day-of-week forecasting, anomaly detection, Splitwise-style group bill splitting, receipt scanning, TOTP 2FA security, and a public REST API.
 
 ---
 
-## 🌐 Live Application
-- **Production URL**: [https://myspendwise-app.vercel.app](https://myspendwise-app.vercel.app)
+## 🌐 Live Links
+- **Production App**: [https://myspendwise-app.vercel.app](https://myspendwise-app.vercel.app)
+- **Interactive API Docs (Swagger UI)**: [https://myspendwise-app.vercel.app/api/docs](https://myspendwise-app.vercel.app/api/docs)
+- **OpenAPI Spec**: [`/api/openapi.json`](https://myspendwise-app.vercel.app/api/openapi.json)
 - **Repository**: [https://github.com/KrishnaTerminalOpen/expenditure-tracker-](https://github.com/KrishnaTerminalOpen/expenditure-tracker-)
 
 ---
 
-## 🌟 Core Features & Modules
-
-### 1. 🔐 Authentication & Onboarding
-- **Real-Time "Sign in with Google"**: Seamless 1-click Google OAuth authentication powered by Google Identity Services (`https://accounts.google.com/gsi/client`) and cryptographically verified on the backend with official `google-auth` (`verify_oauth2_token`).
-- **Standard Email & Password Auth**: Bank-grade **Bcrypt** cryptographic password hashing with password visibility toggling and persistent encrypted sessions.
-- **Compulsory Budget Onboarding**: New users automatically land on the expense onboarding page and must establish a monthly spending allocation before advancing into the dashboard.
-- **Enterprise Data Privacy**: Strict multi-tenant user data isolation ensures every user accesses only their own financial records.
-
-### 2. 📊 Predictive Financial Intelligence Dashboard
-- **Real-Time KPIs**: Total Expenses (all time), Today's Spend, Remaining Monthly Allocation, and Highest Category.
-- **Predictive Month-End Runway**: Calculates daily spending velocity ($V = \frac{\text{Spend}}{\text{Day}}$) to project month-end expenditure and calculate surplus/deficit buffers.
-- **Dynamic Financial Health Score (0–100)**: Real-time health gauge evaluating current burn rate versus budget targets.
-- **Visual Analytics**: Interactive Spline line charts tracking daily trajectory and Category Doughnut distribution powered by **Chart.js**.
-
-### 3. 💳 Expense Ledger & Smart Statement Parser
-- **Transaction Ledger**: Complete CRUD operations for all expenses with category, payment gateway, date/time, and notes.
-- **Show More Expandable Notes**: Long transaction descriptions automatically truncate with an interactive "Show More / Show Less" toggle to maintain clean card layouts.
-- **Bank Statement CSV Parser**: Upload bank statements (CSV format). Intelligent regex/keyword heuristics automatically categorize merchants (e.g., Swiggy, Amazon, Uber, Netflix, Electricity) to their appropriate categories and payment methods.
-
-### 4. 🏷️ Category Pacing & Payment Methods
-- **Category Pacing Gauges**: Individual category limits with spent-versus-allocated progress bars and risk indicators (`Good`, `Medium`, `High`).
-- **Multi-Gateway Tracking**: UPI, Credit Cards, Debit Cards, Cash, Bank Transfers, and Digital Wallets.
-
-### 5. 🔄 Recurring Subscriptions & Fixed Bills Hub
-- **Subscription Tracker**: Monitor SaaS memberships, utilities, and streaming services (Netflix, Spotify, AWS, Gym).
-- **Metric Insights**: Monthly Recurring Cost (MRC) and Projected Annualized Cost calculations.
-- **Active Renewal Alarms**: Dynamic renewal pills ("Due today", "Due in 3 days") with 1-click **Log as Expense** auto-recording.
-
-### 6. 🎯 Financial Savings Goals & Milestones
-- **Target Milestones**: Establish target funds for emergencies, gadgets, travel, and real estate.
-- **Deposit Contributions**: Interactive goal deposits with full contribution ledger audit histories.
-- **Visual Milestones**: Interactive progress tracking with audio cues and celebration confetti upon 100% completion.
-
-### 7. 📄 Audit Reports & Exports
-- **Native PDF Engine**: Generates formatted, branded financial audit reports using Python **ReportLab**.
-- **CSV Data Exports**: Timestamped spreadsheet exports filtered by date ranges and categories.
-
-### 8. 👤 User Profile, Custom Avatars & Danger Zone
-- **Smart Avatar Generation**: Automatic gender and name-based SVG avatar assignments.
-- **Interactive Avatar Gallery**: Select from curated boy & girl avatars or provide custom image links.
-- **⚠️ Danger Zone (Account Deletion)**: Secure option to permanently wipe all account records (expenses, categories, subscriptions, goals) with an intentional confirmation check (requires typing your account name).
-
-### 9. ⚡ High-Speed Cloud Architecture & Zero-Latency Optimizations
-- **Permanent Cloud Persistence (Turso LibSQL)**: Hosted distributed SQLite database on AWS ap-south-1 preventing any data loss across Vercel serverless cold-starts and redeployments.
-- **Multi-Tier In-Memory Caching**: Request-level (`flask.g`) and short-TTL memory caching for user identity, category trees, payment methods, and dashboard KPIs.
-- **Optimistic 0ms Expense Logging**: Adding expenses closes the modal immediately (0ms delay), plays celebratory Web Audio sound, renders micro-toasts, and inserts glowing rows while saving to the cloud asynchronously in the background.
-- **Top Nano-Progress Bar & Predictive Link Pre-warming**: Instant visual progress feedback on clicks with hover/touch prefetching (`<link rel="prefetch">`) for near-instant page transitions.
-- **Standalone E-Commerce ShopTrack Module**: Standalone single-file shop sales, purchase expenses, and inventory tracker with Supabase cloud backend (`ShopTrack.html`).
+## 📸 Screenshots
+> Add screenshots from your deployment to `docs/screenshots/` or capture them directly from the live app:
+- **Executive Dashboard**: Net Worth, Monthly Income, Cash Flow, Savings Rate %, Dual Income-vs-Expense Chart, Day-of-Week Forecast, and Financial Health Score (`0–100`) with 3 actionable tips.
+- **AI Financial Assistant**: Dedicated `/assistant` workspace + global floating chat drawer with natural-language Q&A and confirmation cards for expense logging.
+- **Accounts & Transfers**: Bank, Cash, Digital Wallet, and Credit Card accounts with real-time automatic balance updates and inter-account transfers.
+- **Split Expenses**: Group balances, minimum-transactions Settle Up plan, and `upi://pay?...` deep links.
+- **Savings Goals & What-If Simulator**: SVG progress rings, projected completion dates, and interactive category reduction sliders.
 
 ---
 
-## 🛠️ Technology Stack
+## ✨ Core Features
+
+1. **Income, Accounts & Net Worth**: Track `bank`, `cash`, `wallet`, and `credit_card` accounts, record `salary`/`freelance`/`gift`/`other` income, execute inter-account transfers, and view real-time Net Worth, Cash Flow, and Savings Rate %.
+2. **AI Financial Assistant**: Natural-language Q&A over your own data (`get_spending_summary`, `list_expenses`, `get_budget_status`) and confirmation-gated expense logging (`create_expense`) powered by Gemini function calling with per-user rate limiting and graceful fallback.
+3. **Smart Categorization**: Pure-Python hybrid engine combining weighted merchant rules + **TF-IDF Multinomial Naive Bayes** retrained from your own corrections, live suggestions on Add Expense, and an interactive Statement Import Preview (PDF, CSV, XLSX) with confidence scores.
+4. **Forecasting, Anomaly Detection & Health Score**: Day-of-week pattern forecasting (with `<30d` daily-average fallback), confidence range, `"Will exceed budget around day X"` alerts, z-score/duplicate/large-new-merchant anomaly detection in Insights & notification bell, and a 4-factor Financial Health Score (`0–100`).
+5. **Savings Goals & What-If Simulator**: Goal cards with SVG progress rings, monthly contribution needed, projected completion date, `"Add money"` ledger, and real-baseline category cutback sliders.
+6. **Split Expenses (Splitwise-style)**: Create trip/roommate groups, split bills equally, by percentage, or custom amounts, view per-member balances, and settle up using a minimum-transactions algorithm with `upi://pay?...` deep links.
+7. **Receipt Scanning**: Upload bill photos (JPG/PNG/WEBP) or PDFs (up to 5 MB), extract merchant/amount/date via Vision LLM (or PDF fallback), edit before saving, and view attached receipts inline.
+8. **Security Hardening**: Optional TOTP 2FA (QR code setup + one-time backup codes), active sessions/devices list with revoke, login rate limiting & temporary lockout, security audit log, CSRF protection, hardened response headers & cookie flags, JSON data export, and password-confirmed account deletion.
+9. **PWA & Offline-First**: Installable manifest + service worker (`/sw.js`), offline expense queue in `localStorage` with duplicate conflict handling (`/api/expenses/sync`), and real-time **Live Sync** status with pending count.
+10. **Public REST API & CI/CD**: Per-user API keys in Profile, OpenAPI 3.0 spec + Swagger UI at `/api/docs`, GitHub Actions lint & test workflow, and Docker support.
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    U[Browser / Installed PWA] -->|HTTPS + CSRF / Session| F[Flask App]
+    API[External Client / Scripts] -->|Bearer API Key| V1[REST API v1 & Swagger]
+    V1 --> F
+    U -->|Offline Queue| SW[Service Worker & localStorage]
+    SW -->|Back Online: /api/expenses/sync| F
+    F --> S[Domain Services: Categorizer, Analytics, Splits, Security]
+    S --> DB[(Turso LibSQL / SQLite)]
+    F -->|Function Calling / Vision OCR| G[Google Gemini API]
+```
+
+---
+
+## 🛠️ Tech Stack
 
 | Layer | Technologies |
 |---|---|
-| **Backend** | Python 3.12, Flask 3.1.x, Jinja2 Templates |
-| **Authentication** | Google Identity Services (GIS), `google-auth`, `bcrypt` |
-| **Database** | Turso LibSQL Cloud (AWS ap-south-1) & SQLite3 WAL with connection pooling |
-| **Caching & Sync** | Multi-tier in-memory TTL caching, Request-scoped `flask.g` caching |
-| **PDF Generation** | ReportLab 5.x, Pillow |
-| **Frontend** | HTML5, CSS3, Modern Glassmorphic FinTech UI System, JavaScript (Vanilla ES6+) |
-| **Charts & Icons** | Chart.js, FontAwesome 6, Google Fonts (`Outfit`, `Plus Jakarta Sans`, `JetBrains Mono`) |
-| **Deployment** | Vercel Serverless Functions, Git CI/CD |
+| **Backend** | Python 3.12, Flask 3.x, Jinja2 |
+| **Database** | Turso LibSQL Cloud & SQLite3 (parameterized queries, multi-tenant isolation) |
+| **ML & Analytics** | Pure-Python TF-IDF + Naive Bayes, Z-score Anomaly Detector, Day-of-Week Forecaster |
+| **AI & Vision** | Google Gemini REST API (Function Calling & Receipt Vision OCR) |
+| **Auth & Security** | Bcrypt, Google Identity Services, RFC 6238 TOTP 2FA, CSRF & Security Headers |
+| **Frontend & PWA** | Vanilla JS, Chart.js, FontAwesome 6, Service Worker, Web App Manifest |
+| **Docs & DevOps** | OpenAPI 3.0 / Swagger UI, GitHub Actions CI, Docker, Vercel |
 
 ---
 
-## 🚀 Local Installation & Setup
+## 🚀 Setup Steps
 
-### 1. Clone the repository
+### 1. Local Development
 ```bash
 git clone https://github.com/KrishnaTerminalOpen/expenditure-tracker-.git
 cd expenditure-tracker-
-```
-
-### 2. Set up virtual environment
-```bash
-python -m venv venv
-# On Windows:
-venv\Scripts\activate
-# On macOS/Linux:
-source venv/bin/activate
-```
-
-### 3. Install dependencies
-```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-Create a `.env` file in the root directory (or copy from `.env.example`):
-```env
-# Flask Application Secret Key (for session cryptography)
-FLASK_SECRET_KEY=your-super-secret-key-here
-
-# Google OAuth 2.0 Web Client ID
-# Obtain from: https://console.cloud.google.com/apis/credentials
-GOOGLE_CLIENT_ID=your-google-client-id-here.apps.googleusercontent.com
-```
-
-### 5. Initialize the database
-```bash
-python database.py
-```
-
-### 6. Run the application
-```bash
+cp .env.example .env        # Fill in your environment variables
 python app.py
 ```
-Open your browser and navigate to:
-```
-http://127.0.0.1:5000
+Open `http://127.0.0.1:5000`.
+
+### 2. Docker
+```bash
+docker build -t spendwise .
+docker run -p 5000:5000 --env-file .env spendwise
 ```
 
----
-
-## 📂 Project Structure
-
-```
-spendwise-antigravity/
-├── app.py                      # Core Flask application, auth, API & view routes
-├── database.py                 # SQLite schema, migrations & resilient connection helpers
-├── pdf_generator.py            # ReportLab PDF report generation engine
-├── avatars.py                  # Procedural & gallery avatar generator with gender heuristics
-├── requirements.txt            # Python dependencies
-├── .env.example                # Example environment variable template
-├── .gitignore                  # Git ignore specifications
-├── README.md                   # Comprehensive documentation & setup guide
-├── templates/
-│   ├── base.html               # Master layout with sidebar, navbar & quick-actions
-│   ├── auth.html               # Module 1: Login & Registration (Google Auth & Email)
-│   ├── dashboard.html          # Module 2: KPI Dashboard & Predictive Velocity Runway
-│   ├── expenses.html           # Module 3: Expense Ledger & Bank Statement CSV Parser
-│   ├── categories_payments.html# Module 4: Category Pacing & Payment Methods
-│   ├── budget.html             # Module 5: Monthly Budget Allocations & Thresholds
-│   ├── analytics.html          # Module 6: Historical Analytics & Spending Histograms
-│   ├── insights.html           # Module 7: Smart Spending Notifications & Tips
-│   ├── history.html            # Module 8: Transaction Ledger, Search & CSV/PDF Exports
-│   ├── subscriptions.html      # Module 9: Recurring Subscriptions & Fixed Bills Hub
-│   ├── savings_goals.html      # Module 10: Financial Savings Goals & Milestones Hub
-│   └── profile.html            # Profile Settings, Avatar Picker & Danger Zone Deletion
-└── static/
-    └── css/
-        └── index.css           # Glassmorphism FinTech design system & animations
+### 3. Run Unit & Integration Tests
+```bash
+PYTHONPATH=. python -m unittest discover -s tests -v
 ```
 
 ---
 
-## 🔒 Security Best Practices
-- **Never hardcode secrets**: Secret keys and client credentials reside in `.env` and environment variables.
-- **Token Verification**: Google OAuth ID tokens are verified cryptographically via Google's public certs (`verify_oauth2_token`).
-- **Data Protection**: Passwords hashed with salt via `bcrypt`.
-- **Accidental Deletion Protection**: Account deletion requires explicit typing of `DELETE` before execution.
+## 🔐 Environment Variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `FLASK_SECRET_KEY` | Yes | Secret key used for Flask session signing |
+| `TURSO_DATABASE_URL` | Prod | Turso LibSQL database URL (`libsql://...`) |
+| `TURSO_AUTH_TOKEN` | Prod | Turso JWT auth token |
+| `GOOGLE_CLIENT_ID` | Optional | Google OAuth 2.0 Web Client ID for Sign-In |
+| `GEMINI_API_KEY` | Optional | Google Gemini API key for AI Assistant & Receipt Vision OCR |
+| `GEMINI_MODEL` | Optional | Gemini model name (default: `gemini-2.5-flash`) |
 
 ---
 
-## 📄 License
-This project is open-source and available under the [MIT License](LICENSE).
+## 📖 API Documentation
+- Interactive Swagger UI: `/api/docs`
+- OpenAPI 3.0 JSON Spec: `/api/openapi.json`
+- Generate and revoke personal API keys under **Profile -> Personal API Keys**.
+
+---
+
+## 🔮 Future Improvements
+- Recurring income & bill auto-posting scheduler
+- Multi-currency conversion with live FX rates
+- Shared group invites via email notifications

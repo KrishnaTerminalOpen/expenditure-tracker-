@@ -638,6 +638,21 @@ def init_db(force=False):
     )
     """)
 
+    # Module 11: Per-User Public API Keys
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS api_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        key_prefix TEXT NOT NULL,
+        key_hash TEXT UNIQUE NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        last_used_at TIMESTAMP,
+        is_revoked INTEGER DEFAULT 0,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
     # Seed default account for every user and link existing unassigned expenses
     try:
         cursor.execute("SELECT id FROM users")
