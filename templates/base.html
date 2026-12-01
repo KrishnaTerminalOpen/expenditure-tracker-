@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token }}">
+    <meta name="theme-color" content="#f97316">
+    <link rel="manifest" href="/manifest.json">
+    <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
     <title>{% block title %}SpendWise - Intelligent Financial Tracking{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23f97316'/><path d='M30 68V48M50 68V32M70 68V42' stroke='white' stroke-width='9' stroke-linecap='round'/></svg>">
     <meta name="description" content="SpendWise is a modern personal finance and expense management dashboard built entirely in Python.">
@@ -1047,7 +1050,23 @@
                 }, 1600);
             }
 
-            // 8. Background asynchronous submission to Turso DB
+            // 8. Offline-First Queue + Background asynchronous submission to Turso DB
+            const offlinePayload = {
+                client_tx_id: 'sw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+                title: title,
+                amount: amountVal,
+                category: category,
+                payment_method: paymentMethod,
+                expense_date: rawDate,
+                notes: notes,
+                account_id: formData.get('account_id') || ''
+            };
+
+            if (!navigator.onLine && typeof window.enqueueOfflineExpense === 'function') {
+                window.enqueueOfflineExpense(offlinePayload);
+                return false;
+            }
+
             fetch('{{ url_for("add_expense") }}', {
                 method: 'POST',
                 body: formData,
@@ -1081,7 +1100,10 @@
                 }
             })
             .catch(err => {
-                console.error("Expense sync note:", err);
+                console.warn("Offline fallback triggered:", err);
+                if (typeof window.enqueueOfflineExpense === 'function') {
+                    window.enqueueOfflineExpense(offlinePayload);
+                }
             });
 
             return false;
@@ -1344,36 +1366,113 @@
                 fireConfetti();
             }
 
-            // Real-time Live Sync badge manager (online / offline / syncing)
+            // Real-time Live Sync badge manager + Offline Queue Auto-Sync
             (function() {
                 const pill = document.getElementById('globalLiveSyncPill');
                 const dot = document.getElementById('globalLiveSyncDot');
                 const text = document.getElementById('globalLiveSyncText');
                 if (!pill || !dot || !text) return;
 
+                const QUEUE_KEY = 'spendwise_offline_queue_{{ current_user.id if current_user else "anon" }}';
                 let activeRequests = 0;
+                let isFlushingQueue = false;
+                let justSynced = false;
 
-                function updateSyncStatus() {
-                    if (!navigator.onLine) {
-                        pill.className = 'live-sync-pill is-offline';
-                        pill.title = 'Offline - No Internet Connection';
-                        dot.className = 'pulse-dot-red';
-                        text.textContent = 'Offline';
-                    } else if (activeRequests > 0) {
-                        pill.className = 'live-sync-pill is-syncing';
-                        pill.title = 'Syncing financial data...';
-                        dot.className = 'pulse-dot-blue';
-                        text.textContent = 'Syncing...';
-                    } else {
-                        pill.className = 'live-sync-pill';
-                        pill.title = 'Real-time financial synchronization active';
-                        dot.className = 'pulse-dot-green';
-                        text.textContent = 'Live Sync';
+                function getQueue() {
+                    try {
+                        const raw = localStorage.getItem(QUEUE_KEY);
+                        const arr = raw ? JSON.parse(raw) : [];
+                        return Array.isArray(arr) ? arr : [];
+                    } catch (e) {
+                        return [];
                     }
                 }
 
-                window.addEventListener('online', updateSyncStatus);
+                function saveQueue(arr) {
+                    try {
+                        localStorage.setItem(QUEUE_KEY, JSON.stringify(arr));
+                    } catch (e) {}
+                }
+
+                function updateSyncStatus() {
+                    const pending = getQueue().length;
+                    if (!navigator.onLine) {
+                        pill.className = 'live-sync-pill is-offline';
+                        pill.title = pending > 0 ? `Offline - ${pending} expense(s) queued` : 'Offline - No Internet Connection';
+                        dot.className = 'pulse-dot-red';
+                        text.textContent = pending > 0 ? `Offline (${pending} pending)` : 'Offline';
+                    } else if (isFlushingQueue || activeRequests > 0) {
+                        pill.className = 'live-sync-pill is-syncing';
+                        pill.title = 'Syncing financial data...';
+                        dot.className = 'pulse-dot-blue';
+                        text.textContent = pending > 0 ? `Syncing (${pending})...` : 'Syncing...';
+                    } else if (justSynced) {
+                        pill.className = 'live-sync-pill';
+                        pill.title = 'All offline items synced';
+                        dot.className = 'pulse-dot-green';
+                        text.textContent = 'Synced';
+                    } else {
+                        pill.className = 'live-sync-pill';
+                        pill.title = pending > 0 ? `${pending} pending item(s) waiting to sync` : 'Real-time financial synchronization active';
+                        dot.className = 'pulse-dot-green';
+                        text.textContent = pending > 0 ? `Synced (${pending} pending)` : 'Live Sync';
+                    }
+                }
+
+                window.enqueueOfflineExpense = function(item) {
+                    const q = getQueue();
+                    q.push(item);
+                    saveQueue(q);
+                    updateSyncStatus();
+                };
+
+                async function flushOfflineQueue() {
+                    if (!navigator.onLine || isFlushingQueue) return;
+                    const q = getQueue();
+                    if (q.length === 0) return;
+
+                    isFlushingQueue = true;
+                    updateSyncStatus();
+                    try {
+                        const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+                        const csrf = csrfMeta ? csrfMeta.getAttribute('content') : '';
+                        const res = await fetch('/api/expenses/sync', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'X-CSRF-Token': csrf
+                            },
+                            body: JSON.stringify({ items: q })
+                        });
+                        if (res.ok) {
+                            const data = await res.json();
+                            const handledIds = new Set([
+                                ...(data.synced || []).map(x => x.client_tx_id),
+                                ...(data.duplicates || []).map(x => x.client_tx_id)
+                            ]);
+                            const remaining = q.filter(item => !handledIds.has(item.client_tx_id));
+                            saveQueue(remaining);
+                            justSynced = true;
+                            setTimeout(() => { justSynced = false; updateSyncStatus(); }, 3500);
+                        }
+                    } catch (e) {
+                        console.warn('Offline queue sync deferred:', e);
+                    } finally {
+                        isFlushingQueue = false;
+                        updateSyncStatus();
+                    }
+                }
+
+                window.addEventListener('online', () => {
+                    updateSyncStatus();
+                    flushOfflineQueue();
+                });
                 window.addEventListener('offline', updateSyncStatus);
+
+                // Register PWA Service Worker
+                if ('serviceWorker' in navigator) {
+                    navigator.serviceWorker.register('/sw.js').catch(() => {});
+                }
 
                 const originalFetch = window.fetch;
                 if (originalFetch) {
@@ -1410,6 +1509,9 @@
                 }
 
                 updateSyncStatus();
+                if (navigator.onLine && getQueue().length > 0) {
+                    flushOfflineQueue();
+                }
             })();
         });
     </script>

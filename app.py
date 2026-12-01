@@ -5144,6 +5144,137 @@ def view_receipt(receipt_id):
     )
 
 
+# ==========================================
+# MODULE 10: PWA & OFFLINE-FIRST SYNC
+# ==========================================
+
+@app.route('/sw.js')
+def service_worker():
+    return app.send_static_file('sw.js'), 200, {
+        'Content-Type': 'application/javascript',
+        'Service-Worker-Allowed': '/'
+    }
+
+
+@app.route('/manifest.json')
+def pwa_manifest():
+    return app.send_static_file('manifest.json'), 200, {
+        'Content-Type': 'application/manifest+json'
+    }
+
+
+@app.route('/api/expenses/sync', methods=['POST'])
+@login_required
+def api_sync_offline_expenses():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+
+    data = request.get_json(silent=True) or {}
+    items = data.get('items') or []
+    if not isinstance(items, list):
+        return jsonify({"error": "Invalid payload."}), 400
+
+    conn = get_db()
+    synced = []
+    duplicates = []
+    errors = []
+    touched_accounts = set()
+
+    try:
+        def_acc = conn.execute(
+            "SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)
+        ).fetchone()
+        if not def_acc:
+            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (uid,)).fetchone()
+        fallback_acc_id = def_acc['id'] if def_acc else None
+
+        for item in items[:50]:
+            client_tx_id = str(item.get('client_tx_id') or '').strip()[:80]
+            title = str(item.get('title') or '').strip()[:120]
+            if not title:
+                errors.append({"client_tx_id": client_tx_id, "error": "Missing title"})
+                continue
+            try:
+                amount = round(float(item.get('amount') or 0), 2)
+            except (ValueError, TypeError):
+                amount = 0.0
+            if amount <= 0:
+                errors.append({"client_tx_id": client_tx_id, "error": "Invalid amount"})
+                continue
+
+            category = str(item.get('category') or 'Others').strip()
+            payment_method = str(item.get('payment_method') or 'UPI').strip()
+            notes = str(item.get('notes') or '').strip()[:200]
+            raw_date = str(item.get('expense_date') or date.today().strftime('%Y-%m-%d')).strip()
+            if len(raw_date) == 10:
+                raw_date += " " + datetime.now().strftime('%H:%M:%S')
+            date_prefix = raw_date[:10]
+
+            # Conflict handling 1: exact client_tx_id match
+            if client_tx_id:
+                existing_tx = conn.execute(
+                    "SELECT id FROM expenses WHERE user_id = ? AND client_tx_id = ? LIMIT 1",
+                    (uid, client_tx_id)
+                ).fetchone()
+                if existing_tx:
+                    duplicates.append({"client_tx_id": client_tx_id, "existing_id": existing_tx['id'], "reason": "client_tx_id"})
+                    continue
+
+            # Conflict handling 2: same title, amount, and calendar day
+            existing_dup = conn.execute(
+                """
+                SELECT id FROM expenses
+                WHERE user_id = ? AND LOWER(title) = LOWER(?) AND ABS(amount - ?) < 0.01 AND SUBSTR(expense_date, 1, 10) = ?
+                LIMIT 1
+                """,
+                (uid, title, amount, date_prefix)
+            ).fetchone()
+            if existing_dup:
+                duplicates.append({"client_tx_id": client_tx_id, "existing_id": existing_dup['id'], "reason": "matching_transaction"})
+                continue
+
+            acc_id = fallback_acc_id
+            if item.get('account_id'):
+                try:
+                    arow = conn.execute("SELECT id FROM accounts WHERE id = ? AND user_id = ?", (int(item['account_id']), uid)).fetchone()
+                    if arow:
+                        acc_id = arow['id']
+                except (ValueError, TypeError):
+                    pass
+
+            cur = conn.execute(
+                """
+                INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id, client_tx_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (uid, title, amount, category, payment_method, raw_date, notes, acc_id, client_tx_id or None)
+            )
+            synced.append({"client_tx_id": client_tx_id, "id": cur.lastrowid})
+            if acc_id:
+                touched_accounts.add(acc_id)
+
+        conn.commit()
+        for aid in touched_accounts:
+            sync_account_balance(aid, conn)
+        if synced:
+            invalidate_dashboard_cache(uid)
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": "Sync failed", "details": str(e)}), 500
+    finally:
+        conn.close()
+
+    return jsonify({
+        "synced_count": len(synced),
+        "duplicate_count": len(duplicates),
+        "synced": synced,
+        "duplicates": duplicates,
+        "errors": errors
+    })
+
+
 @app.errorhandler(500)
 def handle_500_error(e):
     # Recover gracefully from stale or orphaned serverless session states

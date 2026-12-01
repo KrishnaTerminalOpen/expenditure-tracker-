@@ -566,6 +566,13 @@ def init_db(force=False):
         except Exception as e:
             print(f"Migration note (expenses.receipt_id): {e}")
 
+    if 'client_tx_id' not in exp_columns:
+        try:
+            cursor.execute("ALTER TABLE expenses ADD COLUMN client_tx_id TEXT")
+            conn.commit()
+        except Exception as e:
+            print(f"Migration note (expenses.client_tx_id): {e}")
+
     # Module 7: Receipt Scanning Storage
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS receipts (
