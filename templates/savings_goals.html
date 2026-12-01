@@ -121,14 +121,22 @@
                     <i class="fa-solid fa-circle-check"></i> Achieved
                 </span>
                 {% else %}
-                <span style="font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 12px; background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3);">
-                    {{ g.pct }}% Funded
-                </span>
+                <!-- SVG Progress Ring -->
+                {% set ring_pct = [g.pct, 100]|min %}
+                {% set dash_offset = 125.6 - (125.6 * ring_pct / 100.0) %}
+                <div style="position: relative; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center;">
+                    <svg width="48" height="48" viewBox="0 0 48 48" style="transform: rotate(-90deg);">
+                        <circle cx="24" cy="24" r="20" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4.5" />
+                        <circle cx="24" cy="24" r="20" fill="none" stroke="{{ g.color }}" stroke-width="4.5"
+                                stroke-dasharray="125.6" stroke-dashoffset="{{ dash_offset }}" stroke-linecap="round" />
+                    </svg>
+                    <span style="position: absolute; font-size: 0.68rem; font-weight: 800; color: var(--text-main);">{{ g.pct }}%</span>
+                </div>
                 {% endif %}
             </div>
 
             <!-- Balances -->
-            <div style="display: flex; justify-content: space-between; align-items: baseline; margin: 16px 0 8px 0;">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; margin: 12px 0 8px 0;">
                 <div>
                     <span style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">Saved So Far</span>
                     <div style="font-size: 1.45rem; font-weight: 800; color: var(--text-main); letter-spacing: -0.02em;">
@@ -143,27 +151,37 @@
                 </div>
             </div>
 
-            <!-- Progress Bar with Specular Glow & Milestone Markers -->
-            <div class="goal-progress-track" style="width: 100%; height: 10px; border-radius: 20px; overflow: hidden; padding: 2px; position: relative; margin: 12px 0 16px 0;">
+            <!-- Progress Bar with Specular Glow -->
+            <div class="goal-progress-track" style="width: 100%; height: 10px; border-radius: 20px; overflow: hidden; padding: 2px; position: relative; margin: 10px 0 14px 0;">
                 <div style="height: 100%; width: {{ [g.pct, 100]|min }}%; background: linear-gradient(90deg, {{ g.color }} 0%, #ffffff 150%); border-radius: 20px; box-shadow: 0 0 12px {{ g.color }}; transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);"></div>
             </div>
 
-            <!-- Target Date & Required Monthly Contribution -->
-            <div class="goal-stats-strip" style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; padding: 10px 12px; border-radius: 10px; margin-bottom: 16px;">
-                <span style="color: var(--text-dim);">
+            <!-- Monthly Contribution Needed & Projected Completion Date -->
+            <div class="goal-stats-strip" style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 0.76rem; padding: 10px 12px; border-radius: 10px; margin-bottom: 14px;">
+                <div>
+                    <span style="color: var(--text-dim); display: block; font-size: 0.68rem; text-transform: uppercase;">Monthly Needed</span>
+                    <strong style="color: var(--text-main); font-size: 0.86rem;">
+                        {% if g.remaining_amount > 0 %}₹{{ "{:,.0f}".format(g.monthly_needed) }}/mo{% else %}₹0/mo{% endif %}
+                    </strong>
+                </div>
+                <div style="text-align: right;">
+                    <span style="color: var(--text-dim); display: block; font-size: 0.68rem; text-transform: uppercase;">Projected Date</span>
+                    <strong style="color: {{ g.color }}; font-size: 0.86rem;">{{ g.projected_completion }}</strong>
+                </div>
+                <div style="color: var(--text-dim); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
                     <i class="fa-regular fa-calendar-check" style="margin-right: 4px;"></i> Deadline: <strong>{{ g.target_date or 'Ongoing' }}</strong>
-                </span>
-                <span style="color: var(--text-muted); font-weight: 600;">
-                    Remaining: <strong style="color: {{ g.color }};">₹{{ "{:,.0f}".format(g.target_amount - g.current_amount if g.target_amount > g.current_amount else 0) }}</strong>
-                </span>
+                </div>
+                <div style="color: var(--text-muted); font-weight: 600; text-align: right; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
+                    Left: <strong style="color: {{ g.color }};">₹{{ "{:,.0f}".format(g.remaining_amount) }}</strong>
+                </div>
             </div>
         </div>
 
         <!-- Action Toolbar -->
         <div style="display: flex; gap: 8px; align-items: center; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 14px; margin-top: auto;">
-            <!-- Deposit Button -->
+            <!-- Add money Button -->
             <button type="button" class="btn-primary" style="flex: 1; justify-content: center; padding: 7px 12px; font-size: 0.78rem;" onclick="openDepositModal('{{ g.id }}', '{{ g.title|escape }}', '{{ g.current_amount }}', '{{ g.target_amount }}')">
-                <i class="fa-solid fa-plus-circle"></i> Deposit Funds
+                <i class="fa-solid fa-plus-circle"></i> Add money
             </button>
 
             <!-- Edit Button -->
@@ -191,6 +209,93 @@
         </button>
     </div>
     {% endfor %}
+</div>
+
+<!-- Module 5: Interactive What-If Savings Simulator -->
+<div class="card" style="margin-top: 28px; border-top: 3px solid var(--accent-orange);">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 20px;">
+        <div>
+            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+                <span style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent-orange);">
+                    <i class="fa-solid fa-sliders"></i> What-If Savings Simulator
+                </span>
+                <span style="font-size: 0.72rem; color: var(--text-dim);">Baseline: {{ num_exp_months }}-month real average</span>
+            </div>
+            <h2 style="font-size: 1.25rem; font-weight: 800;">Simulate Category Cutbacks &amp; Goal Acceleration</h2>
+            <p style="font-size: 0.84rem; color: var(--text-muted); margin-top: 3px;">
+                Adjust spending reduction sliders below to see yearly savings and how many months earlier you can reach your chosen goal.
+            </p>
+        </div>
+        <div style="min-width: 240px;">
+            <label style="font-size: 0.74rem; color: var(--text-dim); display: block; margin-bottom: 4px; font-weight: 700;">Target Goal to Simulate</label>
+            <select id="simGoalSelect" class="form-select" onchange="recalculateWhatIf()" style="font-size: 0.86rem;">
+                {% for g in goals if g.remaining_amount > 0 %}
+                <option value="{{ g.id }}" data-remaining="{{ g.remaining_amount }}" data-pace="{{ g.baseline_monthly_pace }}" data-months="{{ g.baseline_months_left }}">
+                    {{ g.title }} (₹{{ "{:,.0f}".format(g.remaining_amount) }} left)
+                </option>
+                {% endfor %}
+                {% if not goals or (goals|selectattr('remaining_amount', 'gt', 0)|list|length == 0) %}
+                <option value="" data-remaining="50000" data-pace="4000" data-months="13">Sample Goal (₹50,000 target)</option>
+                {% endif %}
+            </select>
+        </div>
+    </div>
+
+    {% if not category_baselines %}
+    <div style="text-align: center; padding: 28px 16px; color: var(--text-dim); border: 1px dashed rgba(255,255,255,0.1); border-radius: 12px;">
+        <i class="fa-solid fa-chart-pie" style="font-size: 1.8rem; opacity: 0.4; margin-bottom: 8px; display: block;"></i>
+        Log a few expenses first to populate your real monthly category spending baselines for the simulator.
+    </div>
+    {% else %}
+    <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px; align-items: start;">
+        <!-- Category Sliders -->
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+            {% for cb in category_baselines %}
+            <div style="padding: 12px 14px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <div>
+                        <strong style="font-size: 0.88rem; color: var(--text-main);">Reduce {{ cb.category }}</strong>
+                        <span style="font-size: 0.74rem; color: var(--text-dim); margin-left: 6px;">(avg ₹{{ "{:,.0f}".format(cb.avg_monthly) }}/mo)</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <span class="sim-pct-label" style="font-size: 0.82rem; font-weight: 800; color: var(--accent-orange);">0%</span>
+                        <span class="sim-saved-label" style="font-size: 0.78rem; font-weight: 700; color: #34d399;">+₹0/mo</span>
+                    </div>
+                </div>
+                <input type="range" min="0" max="50" step="5" value="0"
+                       class="whatif-slider"
+                       data-category="{{ cb.category|e }}"
+                       data-avg="{{ cb.avg_monthly }}"
+                       oninput="recalculateWhatIf()"
+                       style="width: 100%; accent-color: var(--accent-orange); cursor: pointer;">
+            </div>
+            {% endfor %}
+        </div>
+
+        <!-- Live Simulation Impact Panel -->
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div style="padding: 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(5, 150, 105, 0.04)); border: 1px solid rgba(16, 185, 129, 0.35);">
+                <span style="font-size: 0.72rem; text-transform: uppercase; font-weight: 700; color: #6ee7b7; letter-spacing: 0.04em;">Extra Monthly Savings</span>
+                <div id="simMonthlySavings" style="font-size: 1.75rem; font-weight: 800; color: #34d399; margin-top: 4px;">₹ 0 / mo</div>
+                <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
+                    Yearly Savings: <strong id="simYearlySavings" style="color: #fff;">₹ 0 / yr</strong>
+                </div>
+            </div>
+
+            <div style="padding: 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(249, 115, 22, 0.14), rgba(234, 88, 12, 0.04)); border: 1px solid rgba(249, 115, 22, 0.35);">
+                <span style="font-size: 0.72rem; text-transform: uppercase; font-weight: 700; color: #fdba74; letter-spacing: 0.04em;">Goal Acceleration</span>
+                <div id="simMonthsEarlier" style="font-size: 1.45rem; font-weight: 800; color: #fb923c; margin-top: 4px;">Adjust sliders to simulate</div>
+                <div id="simNewTimeline" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 6px;">
+                    Baseline pace: ₹0/mo
+                </div>
+            </div>
+
+            <button type="button" class="btn-outline" onclick="resetWhatIfSliders()" style="justify-content: center; font-size: 0.8rem;">
+                <i class="fa-solid fa-rotate-left"></i> Reset Sliders
+            </button>
+        </div>
+    </div>
+    {% endif %}
 </div>
 
 <!-- Modal: Add Savings Goal -->
@@ -363,6 +468,62 @@
         document.getElementById('edit-goal-color').value = color;
         openModal('editGoalModal');
     }
+
+    function recalculateWhatIf() {
+        const sliders = document.querySelectorAll('.whatif-slider');
+        let extraMonthly = 0;
+
+        sliders.forEach(sl => {
+            const pct = parseFloat(sl.value || '0');
+            const avg = parseFloat(sl.getAttribute('data-avg') || '0');
+            const saved = (avg * pct) / 100.0;
+            extraMonthly += saved;
+
+            const box = sl.parentElement;
+            const pctEl = box.querySelector('.sim-pct-label');
+            const savedEl = box.querySelector('.sim-saved-label');
+            if (pctEl) pctEl.textContent = pct + '%';
+            if (savedEl) savedEl.textContent = '+₹' + Math.round(saved).toLocaleString('en-IN') + '/mo';
+        });
+
+        const yearly = extraMonthly * 12;
+        const mEl = document.getElementById('simMonthlySavings');
+        const yEl = document.getElementById('simYearlySavings');
+        if (mEl) mEl.textContent = '+₹ ' + Math.round(extraMonthly).toLocaleString('en-IN') + ' / mo';
+        if (yEl) yEl.textContent = '+₹ ' + Math.round(yearly).toLocaleString('en-IN') + ' / yr';
+
+        const sel = document.getElementById('simGoalSelect');
+        const earlierEl = document.getElementById('simMonthsEarlier');
+        const timelineEl = document.getElementById('simNewTimeline');
+        if (!sel || !earlierEl || !timelineEl) return;
+
+        const opt = sel.options[sel.selectedIndex];
+        const remaining = parseFloat(opt.getAttribute('data-remaining') || '0');
+        const basePace = parseFloat(opt.getAttribute('data-pace') || '0');
+        const baseMonths = parseFloat(opt.getAttribute('data-months') || '12');
+
+        if (extraMonthly <= 0) {
+            earlierEl.textContent = 'Adjust sliders to simulate';
+            timelineEl.textContent = `Baseline: ~${Math.round(baseMonths)} months at ₹${Math.round(basePace).toLocaleString('en-IN')}/mo`;
+            return;
+        }
+
+        const newPace = basePace + extraMonthly;
+        const newMonths = newPace > 0 ? (remaining / newPace) : baseMonths;
+        const savedMonths = Math.max(0, baseMonths - newMonths);
+
+        earlierEl.textContent = savedMonths >= 0.1
+            ? `${savedMonths.toFixed(1)} months earlier!`
+            : 'Goal timeline maintained';
+        timelineEl.textContent = `New timeline: ~${Math.max(0.5, newMonths).toFixed(1)} months (vs ${Math.round(baseMonths)} mo baseline)`;
+    }
+
+    function resetWhatIfSliders() {
+        document.querySelectorAll('.whatif-slider').forEach(sl => { sl.value = 0; });
+        recalculateWhatIf();
+    }
+
+    document.addEventListener('DOMContentLoaded', recalculateWhatIf);
 </script>
 {% endblock %}
 

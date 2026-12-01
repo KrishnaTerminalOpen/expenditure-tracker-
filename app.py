@@ -2686,6 +2686,19 @@ def savings_goals():
         ORDER BY status ASC, id DESC
     """, (uid,)).fetchall()
 
+    # Compute average monthly contributions per goal from savings_contributions
+    contrib_rows = conn.execute("""
+        SELECT goal_id, SUM(amount) as total_c, COUNT(DISTINCT SUBSTR(contribution_date, 1, 7)) as c_months
+        FROM savings_contributions
+        WHERE user_id = ?
+        GROUP BY goal_id
+    """, (uid,)).fetchall()
+    contrib_avg_map = {
+        r['goal_id']: (float(r['total_c'] or 0.0) / max(1, int(r['c_months'] or 1)))
+        for r in contrib_rows
+    }
+
+    today = date.today()
     goals = []
     total_saved = 0.0
     total_target = 0.0
@@ -2694,10 +2707,48 @@ def savings_goals():
 
     for r in raw_goals:
         d = dict(r)
-        pct = round((d['current_amount'] / d['target_amount']) * 100) if d['target_amount'] > 0 else 0
+        target_amt = float(d['target_amount'] or 0.0)
+        curr_amt = float(d['current_amount'] or 0.0)
+        rem_amt = max(0.0, target_amt - curr_amt)
+        pct = round((curr_amt / target_amt) * 100) if target_amt > 0 else 0
         d['pct'] = pct
-        total_saved += d['current_amount']
-        total_target += d['target_amount']
+        d['remaining_amount'] = rem_amt
+
+        # Monthly contribution needed based on target_date (or 12-month default horizon)
+        months_to_deadline = 12
+        if d.get('target_date'):
+            try:
+                td = datetime.strptime(str(d['target_date'])[:10], '%Y-%m-%d').date()
+                diff_months = (td.year - today.year) * 12 + (td.month - today.month)
+                months_to_deadline = max(1, diff_months)
+            except ValueError:
+                months_to_deadline = 12
+
+        monthly_needed = round(rem_amt / months_to_deadline, 0) if rem_amt > 0 else 0.0
+        d['monthly_needed'] = monthly_needed
+
+        # Baseline monthly pace for projected completion date
+        pace = contrib_avg_map.get(d['id'], 0.0)
+        if pace <= 0:
+            pace = monthly_needed if monthly_needed > 0 else 0.0
+        d['baseline_monthly_pace'] = round(pace, 2)
+
+        if rem_amt <= 0:
+            d['projected_completion'] = 'Achieved'
+            d['baseline_months_left'] = 0
+        elif pace > 0:
+            months_left = max(1, int((rem_amt / pace) + 0.999))
+            d['baseline_months_left'] = months_left
+            proj_y = today.year + (today.month - 1 + months_left) // 12
+            proj_m = (today.month - 1 + months_left) % 12 + 1
+            import calendar
+            d['projected_completion'] = f"{calendar.month_abbr[proj_m]} {proj_y}"
+        else:
+            d['projected_completion'] = 'Set Target / Deposit'
+            d['baseline_months_left'] = 12
+
+        total_saved += curr_amt
+        total_target += target_amt
         if pct >= 100:
             achieved_count += 1
         elif closest_goal is None or pct > closest_goal['pct']:
@@ -2706,6 +2757,30 @@ def savings_goals():
 
     overall_pct = round((total_saved / total_target) * 100) if total_target > 0 else 0
     remaining_target = max(0.0, total_target - total_saved)
+
+    # Real average monthly spending per category as baseline for the What-If Simulator
+    month_cnt_row = conn.execute(
+        "SELECT COUNT(DISTINCT SUBSTR(expense_date, 1, 7)) FROM expenses WHERE user_id = ?",
+        (uid,)
+    ).fetchone()
+    num_exp_months = max(1, int(month_cnt_row[0] or 1)) if month_cnt_row else 1
+
+    cat_spend_rows = conn.execute("""
+        SELECT category, SUM(amount) as total_amt
+        FROM expenses
+        WHERE user_id = ?
+        GROUP BY category
+        ORDER BY total_amt DESC
+    """, (uid,)).fetchall()
+
+    category_baselines = [
+        {
+            "category": r['category'],
+            "avg_monthly": round(float(r['total_amt'] or 0.0) / num_exp_months, 2),
+        }
+        for r in cat_spend_rows
+        if float(r['total_amt'] or 0.0) > 0
+    ]
 
     conn.close()
     return render_template(
@@ -2718,7 +2793,9 @@ def savings_goals():
         remaining_target=remaining_target,
         overall_pct=overall_pct,
         achieved_count=achieved_count,
-        closest_goal=closest_goal
+        closest_goal=closest_goal,
+        category_baselines=category_baselines,
+        num_exp_months=num_exp_months
     )
 
 @app.route('/savings-goals/add', methods=['POST'])
