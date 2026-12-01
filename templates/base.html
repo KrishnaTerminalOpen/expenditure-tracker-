@@ -49,10 +49,18 @@
                         <span>Dashboard</span>
                         {% if not budget_is_set %}<span class="nav-lock-pill"><i class="fa-solid fa-lock"></i></span>{% endif %}
                     </a>
+                    <a href="{{ url_for('income') }}" class="nav-item {{ 'active' if current_page == 'income' else '' }}" id="nav-income">
+                        <i class="fa-solid fa-money-bill-trend-up"></i>
+                        <span>Income</span>
+                    </a>
                     <a href="{{ url_for('expenses') }}" class="nav-item {{ 'active' if current_page == 'expenses' else '' }}" id="nav-expenses">
                         <i class="fa-solid fa-credit-card"></i>
                         <span>Expenses</span>
                         {% if not budget_is_set %}<span class="nav-required-pill">Required</span>{% endif %}
+                    </a>
+                    <a href="{{ url_for('accounts') }}" class="nav-item {{ 'active' if current_page == 'accounts' else '' }}" id="nav-accounts">
+                        <i class="fa-solid fa-building-columns"></i>
+                        <span>Accounts</span>
                     </a>
                     <a href="{{ url_for('budget') }}" class="nav-item {{ 'active' if current_page == 'budget' else '' }} {{ 'nav-item-locked' if not budget_is_set else '' }}" id="nav-budget" {% if not budget_is_set %}onclick="handleLockedNavClick(event)" title="Compulsory: Please set your monthly budget first"{% endif %}>
                         <i class="fa-solid fa-wallet"></i>
@@ -268,6 +276,14 @@
                     </div>
                 </div>
                 <div class="form-group">
+                    <label>Account</label>
+                    <select name="account_id" class="form-select">
+                        {% for acc in user_accounts %}
+                        <option value="{{ acc.id }}" {% if acc.is_default == 1 %}selected{% endif %}>{{ acc.name }} (₹{{ "{:,.0f}".format(acc.current_balance) }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
                     <label>Notes (Optional)</label>
                     <input type="text" name="notes" class="form-input" placeholder="e.g. Team lunch, May month bill">
                 </div>
@@ -389,12 +405,26 @@
                     </div>
                     <span class="kbd-badge">G D</span>
                 </div>
+                <div class="command-item" onclick="executeCommand('nav_income')">
+                    <div class="command-item-left">
+                        <div class="command-item-icon" style="color: #10b981;"><i class="fa-solid fa-money-bill-trend-up"></i></div>
+                        <div><strong>Income & Earnings</strong></div>
+                    </div>
+                    <span class="kbd-badge">G I</span>
+                </div>
                 <div class="command-item" onclick="executeCommand('nav_expenses')">
                     <div class="command-item-left">
                         <div class="command-item-icon"><i class="fa-solid fa-credit-card"></i></div>
                         <div><strong>Expenses Feed & Filter</strong></div>
                     </div>
                     <span class="kbd-badge">G E</span>
+                </div>
+                <div class="command-item" onclick="executeCommand('nav_accounts')">
+                    <div class="command-item-left">
+                        <div class="command-item-icon" style="color: #60a5fa;"><i class="fa-solid fa-building-columns"></i></div>
+                        <div><strong>Accounts & Net Worth</strong></div>
+                    </div>
+                    <span class="kbd-badge">G A</span>
                 </div>
                 <div class="command-item" onclick="executeCommand('nav_budget')">
                     <div class="command-item-left">
@@ -1142,8 +1172,14 @@
                 case 'nav_dashboard':
                     window.location.href = "{{ url_for('dashboard') }}";
                     break;
+                case 'nav_income':
+                    window.location.href = "{{ url_for('income') }}";
+                    break;
                 case 'nav_expenses':
                     window.location.href = "{{ url_for('expenses') }}";
+                    break;
+                case 'nav_accounts':
+                    window.location.href = "{{ url_for('accounts') }}";
                     break;
                 case 'nav_budget':
                     window.location.href = "{{ url_for('budget') }}";

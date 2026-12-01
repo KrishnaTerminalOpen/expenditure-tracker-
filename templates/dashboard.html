@@ -42,6 +42,12 @@
         </p>
     </div>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <a href="{{ url_for('income') }}" class="btn-outline" style="font-size: 0.82rem; padding: 9px 15px;" title="View Income">
+            <i class="fa-solid fa-money-bill-trend-up" style="color: #10b981;"></i> Income
+        </a>
+        <a href="{{ url_for('accounts') }}" class="btn-outline" style="font-size: 0.82rem; padding: 9px 15px;" title="Manage Financial Accounts">
+            <i class="fa-solid fa-building-columns" style="color: #60a5fa;"></i> Accounts
+        </a>
         {% if txn_count > 0 %}
         <a href="{{ url_for('export_pdf') }}" class="btn-outline" style="font-size: 0.82rem; padding: 9px 15px;" title="Export Comprehensive PDF Audit Report">
             <i class="fa-solid fa-file-pdf" style="color: #ef4444;"></i> Export PDF
@@ -57,6 +63,79 @@
             <i class="fa-solid fa-plus"></i> Add Expense
         </button>
         {% endif %}
+    </div>
+</div>
+
+<!-- Module 1: Capital, Net Worth & Cash Flow Executive Command Strip -->
+<div class="kpi-grid" style="margin-bottom: 20px;">
+    <!-- Net Worth Card -->
+    <div class="kpi-card {% if net_worth >= 0 %}kpi-emerald{% else %}kpi-rose{% endif %}" style="border-top: 3px solid {% if net_worth >= 0 %}#10b981{% else %}#ef4444{% endif %};">
+        <div class="kpi-header">
+            <span class="kpi-title">Total Net Worth</span>
+            <div class="kpi-icon {% if net_worth >= 0 %}icon-emerald{% else %}icon-rose{% endif %}">
+                <i class="fa-solid fa-chart-line"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: {% if net_worth >= 0 %}#34d399{% else %}#f87171{% endif %};">
+            ₹ <span class="count-up" data-target="{{ net_worth }}">{{ "{:,.2f}".format(net_worth) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: {% if net_worth >= 0 %}#6ee7b7{% else %}#fca5a5{% endif %};">
+            <span>Assets: ₹{{ "{:,.0f}".format(total_assets) }} • Liab: ₹{{ "{:,.0f}".format(total_liabilities) }}</span>
+        </div>
+    </div>
+
+    <!-- Monthly Inflow / Income Card -->
+    <div class="kpi-card kpi-emerald" style="border-top: 3px solid #10b981;">
+        <div class="kpi-header">
+            <span class="kpi-title">Monthly Income</span>
+            <div class="kpi-icon icon-emerald">
+                <i class="fa-solid fa-money-bill-trend-up"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #34d399;">
+            ₹ <span class="count-up" data-target="{{ total_income }}">{{ "{:,.2f}".format(total_income) }}</span>
+        </div>
+        <div class="kpi-sub positive">
+            <a href="{{ url_for('income') }}" style="color: inherit; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
+                <span>View Inflows</span> <i class="fa-solid fa-arrow-right" style="font-size: 0.7rem;"></i>
+            </a>
+        </div>
+    </div>
+
+    <!-- Monthly Cash Flow Card -->
+    <div class="kpi-card {% if cash_flow >= 0 %}kpi-blue{% else %}kpi-orange{% endif %}" style="border-top: 3px solid {% if cash_flow >= 0 %}#3b82f6{% else %}#f97316{% endif %};">
+        <div class="kpi-header">
+            <span class="kpi-title">Monthly Cash Flow</span>
+            <div class="kpi-icon {% if cash_flow >= 0 %}icon-blue{% else %}icon-orange{% endif %}">
+                <i class="fa-solid fa-scale-balanced"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: {% if cash_flow >= 0 %}#60a5fa{% else %}#fb923c{% endif %};">
+            {% if cash_flow >= 0 %}+{% endif %}₹ <span class="count-up" data-target="{{ cash_flow }}">{{ "{:,.2f}".format(cash_flow) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: {% if cash_flow >= 0 %}#93c5fd{% else %}#fdba74{% endif %};">
+            <span>Income minus expenses this month</span>
+        </div>
+    </div>
+
+    <!-- Savings Rate Card -->
+    <div class="kpi-card kpi-copper" style="border-top: 3px solid #f59e0b;">
+        <div class="kpi-header">
+            <span class="kpi-title">Monthly Savings Rate</span>
+            <div class="kpi-icon icon-copper">
+                <i class="fa-solid fa-piggy-bank"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #fbbf24;">
+            <span class="count-up" data-target="{{ savings_rate }}">{{ savings_rate }}</span>%
+        </div>
+        <div class="kpi-sub" style="color: #fde68a;">
+            {% if savings_rate >= 20 %}
+            <i class="fa-solid fa-check" style="color: #10b981;"></i> <span>Healthy wealth accumulation</span>
+            {% else %}
+            <span>Target: 20%+ recommended</span>
+            {% endif %}
+        </div>
     </div>
 </div>
 
@@ -235,17 +314,25 @@
 <div style="display: grid; grid-template-columns: 1.8fr 1.2fr; gap: 20px; margin-bottom: 24px;">
     <!-- Spline Area Line Chart -->
     <div class="card">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 8px;">
             <div>
-                <h3 style="font-size: 1rem; font-weight: 700;">Monthly Expenses Overview</h3>
-                <span style="font-size: 0.75rem; color: var(--text-dim);">Spending timeline & volume</span>
+                <h3 style="font-size: 1rem; font-weight: 700;">Monthly Cash Flow: Income vs Expenses</h3>
+                <span style="font-size: 0.75rem; color: var(--text-dim);">6-Month Cash Flow Comparison</span>
             </div>
-            <a href="{{ url_for('analytics') }}" class="btn-outline" style="font-size: 0.75rem; padding: 4px 10px;">
-                Detailed Analytics <i class="fa-solid fa-arrow-right" style="margin-left: 4px;"></i>
-            </a>
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: #34d399; font-weight: 600;">
+                    <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: inline-block;"></span> Income
+                </div>
+                <div style="display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: #f97316; font-weight: 600;">
+                    <span style="width: 8px; height: 8px; border-radius: 50%; background: #f97316; display: inline-block;"></span> Expenses
+                </div>
+                <a href="{{ url_for('analytics') }}" class="btn-outline" style="font-size: 0.75rem; padding: 4px 10px;">
+                    Analytics <i class="fa-solid fa-arrow-right" style="margin-left: 4px;"></i>
+                </a>
+            </div>
         </div>
         <div style="height: 250px; position: relative;">
-            {% if trend_labels and trend_labels|length > 0 %}
+            {% if (trend_labels and trend_labels|length > 0) or (chart_months and chart_months|length > 0) %}
             <canvas id="monthlyTrendChart"></canvas>
             {% else %}
             <div style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-dim); gap: 10px;">
@@ -488,7 +575,7 @@
 
 {% block scripts %}
 <script>
-    // Module 2 Monthly Trend Chart (Smooth Spline Gradient)
+    // Module 1 & 2 Monthly Cash Flow Chart (Income vs Expense Dual Area Line)
     const trendEl = document.getElementById('monthlyTrendChart');
     if (trendEl) {
         const trendCtx = trendEl.getContext('2d');
@@ -496,23 +583,49 @@
         orangeGradient.addColorStop(0, 'rgba(249, 115, 22, 0.35)');
         orangeGradient.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
 
+        const greenGradient = trendCtx.createLinearGradient(0, 0, 0, 250);
+        greenGradient.addColorStop(0, 'rgba(16, 185, 129, 0.35)');
+        greenGradient.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+
+        const chartLabels = {{ (chart_months if chart_months else trend_labels)|tojson }};
+        const incomeData = {{ (chart_income_data if chart_income_data else [])|tojson }};
+        const expenseData = {{ (chart_expense_data if chart_expense_data else trend_values)|tojson }};
+
+        const datasets = [];
+        if (incomeData && incomeData.length > 0) {
+            datasets.push({
+                label: 'Income (₹)',
+                data: incomeData,
+                borderColor: '#10b981',
+                borderWidth: 2.5,
+                fill: true,
+                backgroundColor: greenGradient,
+                tension: 0.4,
+                pointBackgroundColor: '#10b981',
+                pointBorderColor: '#fff',
+                pointRadius: 3,
+                pointHoverRadius: 6
+            });
+        }
+        datasets.push({
+            label: 'Expenses (₹)',
+            data: expenseData,
+            borderColor: '#f97316',
+            borderWidth: 2.5,
+            fill: true,
+            backgroundColor: orangeGradient,
+            tension: 0.4,
+            pointBackgroundColor: '#f97316',
+            pointBorderColor: '#fff',
+            pointRadius: 3,
+            pointHoverRadius: 6
+        });
+
         window.monthlyTrendChartInstance = new Chart(trendCtx, {
             type: 'line',
             data: {
-                labels: {{ trend_labels|tojson }},
-                datasets: [{
-                    label: 'Expenses (₹)',
-                    data: {{ trend_values|tojson }},
-                    borderColor: '#f97316',
-                    borderWidth: 2.5,
-                    fill: true,
-                    backgroundColor: orangeGradient,
-                    tension: 0.4,
-                    pointBackgroundColor: '#f97316',
-                    pointBorderColor: '#fff',
-                    pointRadius: 3,
-                    pointHoverRadius: 6
-                }]
+                labels: chartLabels,
+                datasets: datasets
             },
             options: {
                 responsive: true,
@@ -524,9 +637,10 @@
                         borderColor: 'rgba(255,255,255,0.1)',
                         borderWidth: 1,
                         titleColor: '#fff',
-                        bodyColor: '#f97316',
                         callbacks: {
-                            label: function(context) { return '₹ ' + context.parsed.y.toLocaleString(); }
+                            label: function(context) { 
+                                return (context.dataset.label || '') + ': ₹ ' + context.parsed.y.toLocaleString(); 
+                            }
                         }
                     }
                 },

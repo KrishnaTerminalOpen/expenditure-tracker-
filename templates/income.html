@@ -1,0 +1,438 @@
+{% extends "base.html" %}
+
+{% block title %}Income & Cash Inflows - SpendWise{% endblock %}
+
+{% block content %}
+<!-- Income Header -->
+<div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 16px;">
+    <div>
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
+            <span class="live-sync-pill" style="padding: 3px 10px; font-size: 0.7rem;">
+                <span class="pulse-dot-green" style="width: 6px; height: 6px;"></span>
+                <span>Revenue & Inflows</span>
+            </span>
+            <span style="font-size: 0.78rem; color: var(--text-dim);">Cash Flow Engine</span>
+        </div>
+        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
+            Income & Earnings 💰
+        </h1>
+        <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
+            Track salaries, freelance contracts, investments, gifts, and recurring inflows deposited directly to your accounts.
+        </p>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center;">
+        <button class="btn-primary" onclick="openModal('addIncomeModal')" style="display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-plus"></i> Record Income
+        </button>
+    </div>
+</div>
+
+<!-- 4 Key Metric Cards for Income -->
+<div class="kpi-grid" style="margin-bottom: 28px;">
+    <!-- Card 1: This Month Inflow -->
+    <div class="kpi-card kpi-emerald">
+        <div class="kpi-header">
+            <span class="kpi-title">This Month's Inflow</span>
+            <div class="kpi-icon icon-emerald">
+                <i class="fa-solid fa-money-bill-trend-up"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #34d399;">
+            ₹ <span class="count-up" data-target="{{ total_income_month }}">{{ "{:,.2f}".format(total_income_month) }}</span>
+        </div>
+        <div class="kpi-sub positive">
+            <i class="fa-solid fa-arrow-trend-up"></i>
+            <span>Current calendar month deposits</span>
+        </div>
+    </div>
+
+    <!-- Card 2: Predictable Recurring Inflow -->
+    <div class="kpi-card kpi-blue">
+        <div class="kpi-header">
+            <span class="kpi-title">Recurring Monthly Income</span>
+            <div class="kpi-icon icon-blue">
+                <i class="fa-solid fa-arrows-rotate"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #60a5fa;">
+            ₹ <span class="count-up" data-target="{{ recurring_income_month }}">{{ "{:,.2f}".format(recurring_income_month) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: #93c5fd;">
+            <i class="fa-solid fa-calendar-check"></i>
+            <span>Predictable recurring income streams</span>
+        </div>
+    </div>
+
+    <!-- Card 3: Top Revenue Stream -->
+    <div class="kpi-card kpi-orange">
+        <div class="kpi-header">
+            <span class="kpi-title">Top Revenue Stream</span>
+            <div class="kpi-icon icon-orange">
+                <i class="fa-solid fa-award"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="font-size: 1.35rem; color: #fb923c; text-transform: capitalize;">
+            {{ top_source|title if top_source != 'None' else 'None' }}
+        </div>
+        <div class="kpi-sub" style="color: #fdba74;">
+            {% if top_source != 'None' %}
+            <span>₹{{ "{:,.0f}".format(top_source_amount) }} earned from this stream</span>
+            {% else %}
+            <span>Record income to view top source</span>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Card 4: All-Time Recorded Inflow -->
+    <div class="kpi-card kpi-copper">
+        <div class="kpi-header">
+            <span class="kpi-title">Total Lifetime Inflow</span>
+            <div class="kpi-icon icon-copper">
+                <i class="fa-solid fa-vault"></i>
+            </div>
+        </div>
+        <div class="kpi-value">
+            ₹ <span class="count-up" data-target="{{ total_income_all }}">{{ "{:,.2f}".format(total_income_all) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: #fb923c;">
+            <i class="fa-solid fa-database"></i>
+            <span>{{ total_count }} total entries recorded</span>
+        </div>
+    </div>
+</div>
+
+<!-- Filters Bar & Search -->
+<div class="card" style="padding: 16px 20px; margin-bottom: 24px;">
+    <form method="GET" action="{{ url_for('income') }}" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+        <div style="flex: 1; min-width: 220px; position: relative;">
+            <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--text-dim); font-size: 0.85rem;"></i>
+            <input type="text" name="search" value="{{ search_query }}" placeholder="Search income by title or memo..." class="form-input" style="padding-left: 38px; width: 100%;">
+        </div>
+
+        <div style="min-width: 140px;">
+            <select name="source" class="form-select" onchange="this.form.submit()">
+                <option value="All" {% if source_filter == 'All' or not source_filter %}selected{% endif %}>All Sources</option>
+                <option value="salary" {% if source_filter == 'salary' %}selected{% endif %}>💼 Salary</option>
+                <option value="freelance" {% if source_filter == 'freelance' %}selected{% endif %}>💻 Freelance</option>
+                <option value="gift" {% if source_filter == 'gift' %}selected{% endif %}>🎁 Gift</option>
+                <option value="other" {% if source_filter == 'other' %}selected{% endif %}>✨ Other</option>
+            </select>
+        </div>
+
+        <div style="min-width: 170px;">
+            <select name="account" class="form-select" onchange="this.form.submit()">
+                <option value="All" {% if account_filter == 'All' or not account_filter %}selected{% endif %}>All Accounts</option>
+                {% for acc in accounts %}
+                <option value="{{ acc.id }}" {% if account_filter == acc.id|string %}selected{% endif %}>{{ acc.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <button type="submit" class="btn-primary" style="padding: 10px 18px;">
+            <i class="fa-solid fa-filter"></i> Filter
+        </button>
+
+        {% if search_query or (source_filter and source_filter != 'All') or (account_filter and account_filter != 'All') %}
+        <a href="{{ url_for('income') }}" class="btn-outline" style="padding: 10px 14px; text-decoration: none;">
+            <i class="fa-solid fa-xmark"></i> Clear
+        </a>
+        {% endif %}
+    </form>
+</div>
+
+<!-- Income Entries Table -->
+<div class="card" style="padding: 24px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+        <h2 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-receipt" style="color: var(--accent-orange);"></i> Income Entries
+        </h2>
+        <span style="font-size: 0.8rem; color: var(--text-dim);">
+            Showing page {{ page }} of {{ total_pages }} ({{ total_count }} total entries)
+        </span>
+    </div>
+
+    {% if not income_list %}
+    <div style="text-align: center; padding: 48px 16px; color: var(--text-dim);">
+        <div style="width: 60px; height: 60px; border-radius: 50%; background: rgba(16, 185, 129, 0.1); display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 1.6rem; color: #10b981;">
+            <i class="fa-solid fa-sack-dollar"></i>
+        </div>
+        <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">No Income Entries Found</h3>
+        <p style="color: var(--text-muted); font-size: 0.86rem; max-width: 440px; margin: 0 auto 20px;">
+            {% if search_query or source_filter or account_filter %}
+            No income records match your current search and filter criteria. Try resetting filters.
+            {% else %}
+            Start tracking your earnings! Record your salary, client payments, gifts, and other cash inflows.
+            {% endif %}
+        </p>
+        <button class="btn-primary" onclick="openModal('addIncomeModal')">
+            <i class="fa-solid fa-plus"></i> Record First Income
+        </button>
+    </div>
+    {% else %}
+    <div class="table-responsive" style="overflow-x: auto;">
+        <table class="data-table" style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; font-size: 0.76rem; color: var(--text-dim); text-transform: uppercase;">
+                    <th style="padding: 12px 14px;">Date</th>
+                    <th style="padding: 12px 14px;">Title & Memo</th>
+                    <th style="padding: 12px 14px;">Source</th>
+                    <th style="padding: 12px 14px;">Deposited To</th>
+                    <th style="padding: 12px 14px;">Cadence</th>
+                    <th style="padding: 12px 14px; text-align: right;">Amount</th>
+                    <th style="padding: 12px 14px; text-align: right;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for inc in income_list %}
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 0.86rem;">
+                    <td style="padding: 12px 14px; color: var(--text-muted); white-space: nowrap;">
+                        <i class="fa-regular fa-calendar" style="margin-right: 5px; opacity: 0.6;"></i>{{ inc.income_date }}
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        <div style="font-weight: 600; color: var(--text-main);">{{ inc.title }}</div>
+                        {% if inc.notes %}
+                        <div style="font-size: 0.74rem; color: var(--text-dim); margin-top: 2px;">{{ inc.notes }}</div>
+                        {% endif %}
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        {% if inc.source == 'salary' %}
+                        <span style="font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.3); display: inline-flex; align-items: center; gap: 5px;">
+                            <i class="fa-solid fa-briefcase"></i> Salary
+                        </span>
+                        {% elif inc.source == 'freelance' %}
+                        <span style="font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: rgba(139, 92, 246, 0.15); color: #a78bfa; border: 1px solid rgba(139, 92, 246, 0.3); display: inline-flex; align-items: center; gap: 5px;">
+                            <i class="fa-solid fa-laptop-code"></i> Freelance
+                        </span>
+                        {% elif inc.source == 'gift' %}
+                        <span style="font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: rgba(236, 72, 153, 0.15); color: #f472b6; border: 1px solid rgba(236, 72, 153, 0.3); display: inline-flex; align-items: center; gap: 5px;">
+                            <i class="fa-solid fa-gift"></i> Gift
+                        </span>
+                        {% else %}
+                        <span style="font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); display: inline-flex; align-items: center; gap: 5px;">
+                            <i class="fa-solid fa-coins"></i> {{ inc.source|title }}
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        {% if inc.account_name %}
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <span style="width: 24px; height: 24px; border-radius: 6px; background: rgba(255,255,255,0.06); display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; color: {{ inc.account_color or '#f97316' }};">
+                                <i class="fa-solid fa-{{ inc.account_icon or 'building-columns' }}"></i>
+                            </span>
+                            <span style="font-weight: 500;">{{ inc.account_name }}</span>
+                        </div>
+                        {% else %}
+                        <span style="color: var(--text-dim); font-size: 0.8rem;">Primary Account</span>
+                        {% endif %}
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        {% if inc.is_recurring == 1 %}
+                        <span style="font-size: 0.72rem; font-weight: 600; color: #34d399; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.25); padding: 2px 7px; border-radius: 12px; display: inline-flex; align-items: center; gap: 4px;">
+                            <i class="fa-solid fa-arrows-rotate"></i> Recurring
+                        </span>
+                        {% else %}
+                        <span style="font-size: 0.72rem; color: var(--text-dim);">
+                            One-Time
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td style="padding: 12px 14px; text-align: right; font-weight: 700; color: #10b981; white-space: nowrap; font-size: 0.95rem;">
+                        + ₹ {{ "{:,.2f}".format(inc.amount) }}
+                    </td>
+                    <td style="padding: 12px 14px; text-align: right;">
+                        <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                            <button class="btn-icon" title="Edit Income" onclick="openEditIncomeModal({{ inc.id }}, '{{ inc.title|replace("'", "\\'") }}', {{ inc.amount }}, '{{ inc.source }}', '{{ inc.income_date }}', {{ inc.account_id or 'null' }}, {{ inc.is_recurring }}, '{{ (inc.notes or '')|replace("'", "\\'") }}')">
+                                <i class="fa-solid fa-pen-to-square"></i>
+                            </button>
+                            <form action="{{ url_for('delete_income', inc_id=inc.id) }}" method="POST" onsubmit="return confirm('Delete this income record? The account balance will be updated accordingly.');" style="display: inline;">
+                                <button type="submit" class="btn-icon" title="Delete Income" style="color: #ef4444;">
+                                    <i class="fa-regular fa-trash-can"></i>
+                                </button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <!-- Pagination -->
+    {% if total_pages > 1 %}
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px; pt: 16px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 16px;">
+        <span style="font-size: 0.8rem; color: var(--text-dim);">
+            Page {{ page }} of {{ total_pages }}
+        </span>
+        <div style="display: flex; gap: 8px;">
+            {% if page > 1 %}
+            <a href="{{ url_for('income', page=page-1, search=search_query, source=source_filter, account=account_filter) }}" class="btn-outline" style="font-size: 0.8rem; padding: 6px 12px; text-decoration: none;">
+                <i class="fa-solid fa-chevron-left"></i> Previous
+            </a>
+            {% endif %}
+            {% if page < total_pages %}
+            <a href="{{ url_for('income', page=page+1, search=search_query, source=source_filter, account=account_filter) }}" class="btn-outline" style="font-size: 0.8rem; padding: 6px 12px; text-decoration: none;">
+                Next <i class="fa-solid fa-chevron-right"></i>
+            </a>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+    {% endif %}
+</div>
+
+<!-- Modal: Add Income -->
+<div class="modal-overlay" id="addIncomeModal">
+    <div class="modal-card" style="max-width: 480px; width: 90%;">
+        <div class="modal-header">
+            <h3 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-money-bill-trend-up" style="color: #10b981;"></i> Record Income
+            </h3>
+            <button onclick="closeModal('addIncomeModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form action="{{ url_for('add_income') }}" method="POST">
+            <div class="form-group">
+                <label>Income Title</label>
+                <input type="text" name="title" required class="form-input" placeholder="e.g. Monthly Salary, Freelance Frontend Dev, Birthday Gift">
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Amount (₹)</label>
+                    <input type="number" step="0.01" min="0.01" name="amount" required class="form-input" placeholder="75000.00">
+                </div>
+                <div class="form-group">
+                    <label>Date Received</label>
+                    <input type="date" name="income_date" id="add_income_date" required class="form-input">
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Income Source</label>
+                    <select name="source" class="form-select" required>
+                        <option value="salary">💼 Salary</option>
+                        <option value="freelance">💻 Freelance</option>
+                        <option value="gift">🎁 Gift</option>
+                        <option value="other">✨ Other</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Deposited Into Account</label>
+                    <select name="account_id" class="form-select" required>
+                        {% for acc in accounts %}
+                        <option value="{{ acc.id }}" {% if acc.is_default == 1 %}selected{% endif %}>{{ acc.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Notes / Memo (Optional)</label>
+                <input type="text" name="notes" class="form-input" placeholder="e.g. November 2026 payroll payout">
+            </div>
+
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="add_is_recurring" name="is_recurring" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="add_is_recurring" style="margin-bottom: 0; cursor: pointer; font-size: 0.85rem;">Mark as Recurring Inflow (Monthly/Scheduled)</label>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+                <button type="button" class="btn-outline" onclick="closeModal('addIncomeModal')">Cancel</button>
+                <button type="submit" class="btn-primary" style="background: linear-gradient(135deg, #10b981 0%, #059669 100%);">Record Inflow</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Edit Income -->
+<div class="modal-overlay" id="editIncomeModal">
+    <div class="modal-card" style="max-width: 480px; width: 90%;">
+        <div class="modal-header">
+            <h3 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-pen-to-square" style="color: var(--accent-orange);"></i> Edit Income Entry
+            </h3>
+            <button onclick="closeModal('editIncomeModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form id="editIncomeForm" method="POST">
+            <div class="form-group">
+                <label>Income Title</label>
+                <input type="text" name="title" id="edit_inc_title" required class="form-input">
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Amount (₹)</label>
+                    <input type="number" step="0.01" min="0.01" name="amount" id="edit_inc_amount" required class="form-input">
+                </div>
+                <div class="form-group">
+                    <label>Date Received</label>
+                    <input type="date" name="income_date" id="edit_inc_date" required class="form-input">
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Income Source</label>
+                    <select name="source" id="edit_inc_source" class="form-select" required>
+                        <option value="salary">💼 Salary</option>
+                        <option value="freelance">💻 Freelance</option>
+                        <option value="gift">🎁 Gift</option>
+                        <option value="other">✨ Other</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Deposited Into Account</label>
+                    <select name="account_id" id="edit_inc_account" class="form-select" required>
+                        {% for acc in accounts %}
+                        <option value="{{ acc.id }}">{{ acc.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Notes / Memo (Optional)</label>
+                <input type="text" name="notes" id="edit_inc_notes" class="form-input">
+            </div>
+
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="edit_inc_is_recurring" name="is_recurring" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="edit_inc_is_recurring" style="margin-bottom: 0; cursor: pointer; font-size: 0.85rem;">Mark as Recurring Inflow</label>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+                <button type="button" class="btn-outline" onclick="closeModal('editIncomeModal')">Cancel</button>
+                <button type="submit" class="btn-primary">Save Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const addDateInput = document.getElementById('add_income_date');
+    if (addDateInput) {
+        addDateInput.value = new Date().toISOString().split('T')[0];
+    }
+});
+
+function openEditIncomeModal(id, title, amount, source, incomeDate, accountId, isRecurring, notes) {
+    const form = document.getElementById('editIncomeForm');
+    form.action = '/income/edit/' + id;
+    document.getElementById('edit_inc_title').value = title;
+    document.getElementById('edit_inc_amount').value = amount;
+    document.getElementById('edit_inc_source').value = source;
+    document.getElementById('edit_inc_date').value = incomeDate;
+    if (accountId) {
+        document.getElementById('edit_inc_account').value = accountId;
+    }
+    document.getElementById('edit_inc_is_recurring').checked = (isRecurring === 1 || isRecurring === true);
+    document.getElementById('edit_inc_notes').value = notes || '';
+    openModal('editIncomeModal');
+}
+</script>
+{% endblock %}

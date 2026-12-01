@@ -75,13 +75,20 @@
                 </select>
             </div>
 
+            <select name="account" class="form-select" onchange="this.form.submit()" style="width: auto; padding: 8px 12px;">
+                <option value="All" {{ 'selected' if not account_filter or account_filter == 'All' else '' }}>All Accounts</option>
+                {% for acc in accounts %}
+                <option value="{{ acc.id }}" {{ 'selected' if account_filter == acc.id|string else '' }}>{{ acc.name }}</option>
+                {% endfor %}
+            </select>
+
             <select name="period" class="form-select" onchange="this.form.submit()" style="width: auto; padding: 8px 12px;">
                 <option value="This Month" {{ 'selected' if period_filter == 'This Month' else '' }}>This Month</option>
                 <option value="Last Month" {{ 'selected' if period_filter == 'Last Month' else '' }}>Last Month</option>
                 <option value="All Time" {{ 'selected' if period_filter == 'All Time' else '' }}>All Time</option>
             </select>
             
-            {% if search_query or (category_filter and category_filter != 'All') %}
+            {% if search_query or (category_filter and category_filter != 'All') or (account_filter and account_filter != 'All') %}
             <a href="{{ url_for('expenses') }}" class="btn-outline" style="padding: 8px 12px; font-size: 0.8rem;" title="Clear Filters">
                 <i class="fa-solid fa-rotate-left"></i>
             </a>
@@ -99,6 +106,7 @@
                     <th>Date</th>
                     <th>Description</th>
                     <th>Category</th>
+                    <th>Account</th>
                     <th>Payment</th>
                     <th style="text-align: right;">Amount</th>
                     <th style="text-align: center;">Actions</th>
@@ -123,6 +131,16 @@
                         </div>
                     </td>
                     <td>
+                        {% if exp.account_name %}
+                        <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-main); background: rgba(255,255,255,0.05); padding: 3px 8px; border-radius: 6px;">
+                            <i class="fa-solid fa-{{ exp.account_icon or 'building-columns' }}" style="color: {{ exp.account_color or '#f97316' }}; font-size: 0.7rem;"></i>
+                            {{ exp.account_name }}
+                        </span>
+                        {% else %}
+                        <span style="color: var(--text-dim); font-size: 0.75rem;">Primary</span>
+                        {% endif %}
+                    </td>
+                    <td>
                         <span style="background: rgba(255,255,255,0.04); padding: 3px 8px; border-radius: 4px; font-size: 0.75rem; color: var(--text-muted);">
                             {{ exp.payment_method }}
                         </span>
@@ -131,7 +149,7 @@
                         <span class="amount-text">₹ {{ "{:,.0f}".format(exp.amount) }}</span>
                     </td>
                     <td style="text-align: center; white-space: nowrap;">
-                        <button onclick="openEditModal('{{ exp.id }}', '{{ exp.title|escape }}', '{{ exp.amount }}', '{{ exp.category|escape }}', '{{ exp.payment_method|escape }}', '{{ (exp.notes or '')|escape }}')" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 6px; font-size: 0.85rem;" title="Edit">
+                        <button onclick="openEditModal('{{ exp.id }}', '{{ exp.title|escape }}', '{{ exp.amount }}', '{{ exp.category|escape }}', '{{ exp.payment_method|escape }}', '{{ (exp.notes or '')|escape }}', '{{ exp.account_id or '' }}')" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 6px; font-size: 0.85rem;" title="Edit">
                             <i class="fa-solid fa-pen"></i>
                         </button>
                         <form action="{{ url_for('delete_expense', exp_id=exp.id) }}" method="POST" style="display: inline;" onsubmit="return confirm('Delete this expense?');">
@@ -143,7 +161,7 @@
                 </tr>
                 {% else %}
                 <tr>
-                    <td colspan="6" style="text-align: center; padding: 40px; color: var(--text-dim);">
+                    <td colspan="7" style="text-align: center; padding: 40px; color: var(--text-dim);">
                         <i class="fa-solid fa-receipt" style="font-size: 2rem; margin-bottom: 8px; display: block;"></i>
                         No expenses found matching your query.
                     </td>
@@ -215,6 +233,14 @@
                 </div>
             </div>
             <div class="form-group">
+                <label>Account</label>
+                <select name="account_id" class="form-select">
+                    {% for acc in accounts %}
+                    <option value="{{ acc.id }}" {% if acc.is_default == 1 %}selected{% endif %}>{{ acc.name }} (₹{{ "{:,.0f}".format(acc.current_balance) }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
                 <label>Notes (Optional)</label>
                 <input type="text" name="notes" class="form-input" placeholder="e.g. Monthly groceries, Team dinner">
             </div>
@@ -261,6 +287,14 @@
                         {% endfor %}
                     </select>
                 </div>
+            </div>
+            <div class="form-group">
+                <label>Account</label>
+                <select name="account_id" id="edit_account" class="form-select">
+                    {% for acc in accounts %}
+                    <option value="{{ acc.id }}">{{ acc.name }}</option>
+                    {% endfor %}
+                </select>
             </div>
             <div class="form-group">
                 <label>Notes</label>
@@ -334,13 +368,17 @@
 
 {% block scripts %}
 <script>
-    function openEditModal(id, title, amount, category, payment, notes) {
+    function openEditModal(id, title, amount, category, payment, notes, accountId) {
         document.getElementById('editExpenseForm').action = '/expenses/edit/' + id;
         document.getElementById('edit_title').value = title;
         document.getElementById('edit_amount').value = amount;
         document.getElementById('edit_category').value = category;
         document.getElementById('edit_payment').value = payment;
         document.getElementById('edit_notes').value = notes;
+        if (accountId) {
+            const accSelect = document.getElementById('edit_account');
+            if (accSelect) accSelect.value = accountId;
+        }
         openModal('editExpenseModal');
     }
 

@@ -75,18 +75,21 @@ class LibsqlCursorWrapper:
         self._cur = cur
         self._parent = parent_conn
     def execute(self, sql, params=()):
-        try:
-            self._cur.execute(sql, params)
-            return self
-        except Exception as e:
-            err_msg = str(e).lower()
-            if ('connection' in err_msg or '10054' in err_msg or 'closed' in err_msg or 'stream' in err_msg or 'socket' in err_msg) and self._parent:
-                new_conn = reconnect_turso()
-                self._parent._conn = new_conn
-                self._cur = new_conn.cursor()
+        for attempt in range(3):
+            try:
                 self._cur.execute(sql, params)
                 return self
-            raise
+            except Exception as e:
+                err_msg = str(e).lower()
+                is_transient = any(k in err_msg for k in ['connection', '10054', 'closed', 'stream', 'socket', 'dns error', 'no such host'])
+                if is_transient and self._parent and attempt < 2:
+                    import time
+                    time.sleep(0.4 * (attempt + 1))
+                    new_conn = reconnect_turso()
+                    self._parent._conn = new_conn
+                    self._cur = new_conn.cursor()
+                else:
+                    raise
     def executemany(self, sql, params=()):
         try:
             self._cur.executemany(sql, params)
@@ -136,18 +139,20 @@ class LibsqlConnectionWrapper:
             self._conn = reconnect_turso()
             return LibsqlCursorWrapper(self._conn.cursor(), self)
     def execute(self, sql, params=()):
-        try:
-            cur = self.cursor()
-            cur.execute(sql, params)
-            return cur
-        except Exception as e:
-            err_msg = str(e).lower()
-            if 'connection' in err_msg or '10054' in err_msg or 'closed' in err_msg or 'stream' in err_msg or 'socket' in err_msg:
-                self._conn = reconnect_turso()
+        for attempt in range(3):
+            try:
                 cur = self.cursor()
                 cur.execute(sql, params)
                 return cur
-            raise
+            except Exception as e:
+                err_msg = str(e).lower()
+                is_transient = any(k in err_msg for k in ['connection', '10054', 'closed', 'stream', 'socket', 'dns error', 'no such host'])
+                if is_transient and attempt < 2:
+                    import time
+                    time.sleep(0.4 * (attempt + 1))
+                    self._conn = reconnect_turso()
+                else:
+                    raise
     def commit(self):
         try:
             self._conn.commit()
@@ -177,6 +182,7 @@ def get_db():
         try:
             raw_conn = get_turso_raw()
             wrapper = LibsqlConnectionWrapper(raw_conn)
+            wrapper.execute("SELECT 1")
             try:
                 from flask import g, has_app_context
                 if has_app_context():
@@ -188,7 +194,9 @@ def get_db():
             print(f"Warning: Turso cloud connection issue ({e}), reconnecting...")
             try:
                 raw_conn = reconnect_turso()
-                return LibsqlConnectionWrapper(raw_conn)
+                wrapper = LibsqlConnectionWrapper(raw_conn)
+                wrapper.execute("SELECT 1")
+                return wrapper
             except Exception as e2:
                 print(f"Fallback to local SQLite: {e2}")
 
@@ -210,14 +218,6 @@ def init_db(force=False):
         return
 
     conn = get_db()
-    if not force:
-        try:
-            conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
-            _db_initialized = True
-            return
-        except Exception:
-            pass
-
     cursor = conn.cursor()
 
     # Users table
@@ -392,6 +392,91 @@ def init_db(force=False):
     )
     """)
 
+    # ==========================================
+    # MODULE 1: ACCOUNTS, INCOME & TRANSFERS
+    # ==========================================
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'bank', -- bank, cash, wallet, credit_card
+        opening_balance REAL NOT NULL DEFAULT 0.0,
+        current_balance REAL NOT NULL DEFAULT 0.0,
+        currency TEXT NOT NULL DEFAULT '₹',
+        color TEXT DEFAULT '#3b82f6',
+        icon TEXT DEFAULT 'building-columns',
+        is_default INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS income (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        account_id INTEGER NOT NULL,
+        source TEXT NOT NULL, -- salary, freelance, gift, other
+        title TEXT NOT NULL,
+        amount REAL NOT NULL,
+        income_date TEXT NOT NULL,
+        is_recurring INTEGER DEFAULT 0,
+        notes TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id),
+        FOREIGN KEY (account_id) REFERENCES accounts (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS transfers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        from_account_id INTEGER NOT NULL,
+        to_account_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        transfer_date TEXT NOT NULL,
+        notes TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id),
+        FOREIGN KEY (from_account_id) REFERENCES accounts (id),
+        FOREIGN KEY (to_account_id) REFERENCES accounts (id)
+    )
+    """)
+
+    # Ensure account_id exists on expenses table
+    cursor.execute("PRAGMA table_info(expenses)")
+    exp_columns = [col[1] for col in cursor.fetchall()]
+    if 'account_id' not in exp_columns:
+        try:
+            cursor.execute("ALTER TABLE expenses ADD COLUMN account_id INTEGER REFERENCES accounts(id)")
+            conn.commit()
+        except Exception as e:
+            print(f"Migration note (expenses.account_id): {e}")
+
+    # Seed default account for every user and link existing unassigned expenses
+    try:
+        cursor.execute("SELECT id FROM users")
+        user_rows = cursor.fetchall()
+        for u in user_rows:
+            uid = u['id']
+            acc = cursor.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+            if not acc:
+                cursor.execute("""
+                    INSERT INTO accounts (user_id, name, type, opening_balance, current_balance, color, icon, is_default)
+                    VALUES (?, 'Primary Bank Account', 'bank', 0.0, 0.0, '#3b82f6', 'building-columns', 1)
+                """, (uid,))
+                conn.commit()
+                acc = cursor.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+
+            if acc:
+                cursor.execute("UPDATE expenses SET account_id = ? WHERE user_id = ? AND account_id IS NULL", (acc['id'], uid))
+                conn.commit()
+                sync_account_balance(acc['id'], conn)
+    except Exception as e:
+        print(f"Migration note (default accounts seeding): {e}")
+
     conn.commit()
 
     # Migrate any legacy shared avatar to unique initials-based avatars
@@ -402,6 +487,27 @@ def init_db(force=False):
 
     _db_initialized = True
     conn.close()
+
+def sync_account_balance(account_id, conn):
+    """
+    Recalculates and updates the current_balance of an account based on:
+    opening_balance + sum(income) - sum(expenses) + sum(transfers_in) - sum(transfers_out)
+    """
+    try:
+        acc = conn.execute("SELECT id, opening_balance FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        if not acc:
+            return
+        op_bal = float(acc['opening_balance'] or 0.0)
+        inc_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = ?", (account_id,)).fetchone()[0] or 0.0
+        exp_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = ?", (account_id,)).fetchone()[0] or 0.0
+        tr_in = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE to_account_id = ?", (account_id,)).fetchone()[0] or 0.0
+        tr_out = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE from_account_id = ?", (account_id,)).fetchone()[0] or 0.0
+
+        curr_bal = op_bal + inc_sum - exp_sum + tr_in - tr_out
+        conn.execute("UPDATE accounts SET current_balance = ? WHERE id = ?", (curr_bal, account_id))
+        conn.commit()
+    except Exception as e:
+        print(f"Error syncing account balance {account_id}: {e}")
 
 def migrate_legacy_icons(cursor, conn):
     """

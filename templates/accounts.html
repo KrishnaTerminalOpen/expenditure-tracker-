@@ -1,0 +1,528 @@
+{% extends "base.html" %}
+
+{% block title %}Accounts & Net Worth - SpendWise{% endblock %}
+
+{% block content %}
+<!-- Accounts & Net Worth Header -->
+<div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 16px;">
+    <div>
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
+            <span class="live-sync-pill" style="padding: 3px 10px; font-size: 0.7rem;">
+                <span class="pulse-dot-green" style="width: 6px; height: 6px;"></span>
+                <span>Liquidity & Assets</span>
+            </span>
+            <span style="font-size: 0.78rem; color: var(--text-dim);">Multi-Account Capital Engine</span>
+        </div>
+        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
+            Accounts & Net Worth 🏛️
+        </h1>
+        <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
+            Manage bank accounts, digital wallets, cash reserves, and credit lines with automated real-time balance tracking.
+        </p>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <button class="btn-outline" onclick="openModal('addTransferModal')" style="display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-arrow-right-arrow-left" style="color: var(--accent-orange);"></i> Transfer Funds
+        </button>
+        <button class="btn-primary" onclick="openModal('addAccountModal')" style="display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-plus"></i> Add Account
+        </button>
+    </div>
+</div>
+
+<!-- 4 Key Metric Cards for Net Worth & Liquidity -->
+<div class="kpi-grid" style="margin-bottom: 28px;">
+    <!-- Card 1: Net Worth -->
+    <div class="kpi-card {% if net_worth >= 0 %}kpi-emerald{% else %}kpi-rose{% endif %}">
+        <div class="kpi-header">
+            <span class="kpi-title">Total Net Worth</span>
+            <div class="kpi-icon {% if net_worth >= 0 %}icon-emerald{% else %}icon-rose{% endif %}">
+                <i class="fa-solid fa-chart-line"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: {% if net_worth >= 0 %}#34d399{% else %}#f87171{% endif %};">
+            ₹ <span class="count-up" data-target="{{ net_worth }}">{{ "{:,.2f}".format(net_worth) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: {% if net_worth >= 0 %}#6ee7b7{% else %}#fca5a5{% endif %};">
+            <i class="fa-solid fa-scale-balanced"></i>
+            <span>Assets minus liabilities across all accounts</span>
+        </div>
+    </div>
+
+    <!-- Card 2: Total Liquid Assets -->
+    <div class="kpi-card kpi-emerald">
+        <div class="kpi-header">
+            <span class="kpi-title">Total Liquid Assets</span>
+            <div class="kpi-icon icon-emerald">
+                <i class="fa-solid fa-vault"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #34d399;">
+            ₹ <span class="count-up" data-target="{{ total_assets }}">{{ "{:,.2f}".format(total_assets) }}</span>
+        </div>
+        <div class="kpi-sub positive">
+            <i class="fa-solid fa-arrow-up"></i>
+            <span>Cash, savings & wallet reserves</span>
+        </div>
+    </div>
+
+    <!-- Card 3: Total Liabilities / Credit -->
+    <div class="kpi-card kpi-orange">
+        <div class="kpi-header">
+            <span class="kpi-title">Credit & Liabilities</span>
+            <div class="kpi-icon icon-orange">
+                <i class="fa-solid fa-credit-card"></i>
+            </div>
+        </div>
+        <div class="kpi-value" style="color: #fb923c;">
+            ₹ <span class="count-up" data-target="{{ total_liabilities }}">{{ "{:,.2f}".format(total_liabilities) }}</span>
+        </div>
+        <div class="kpi-sub" style="color: #fdba74;">
+            <i class="fa-solid fa-hand-holding-dollar"></i>
+            <span>Outstanding credit card & debt balances</span>
+        </div>
+    </div>
+
+    <!-- Card 4: Accounts Count -->
+    <div class="kpi-card kpi-blue">
+        <div class="kpi-header">
+            <span class="kpi-title">Active Accounts</span>
+            <div class="kpi-icon icon-blue">
+                <i class="fa-solid fa-building-columns"></i>
+            </div>
+        </div>
+        <div class="kpi-value">
+            <span class="count-up" data-target="{{ accounts|length }}">{{ accounts|length }}</span>
+        </div>
+        <div class="kpi-sub" style="color: #93c5fd;">
+            <i class="fa-solid fa-circle-check"></i>
+            <span>Synchronized with live transactions</span>
+        </div>
+    </div>
+</div>
+
+<!-- Section: Accounts Grid -->
+<div style="margin-bottom: 36px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <h2 style="font-size: 1.25rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-wallet" style="color: var(--accent-orange);"></i> Your Financial Accounts
+        </h2>
+        <span style="font-size: 0.8rem; color: var(--text-dim);">
+            Balances auto-update on every income, expense, and transfer
+        </span>
+    </div>
+
+    {% if not accounts %}
+    <div class="card" style="text-align: center; padding: 48px 24px;">
+        <div style="width: 64px; height: 64px; border-radius: 50%; background: rgba(249, 115, 22, 0.1); display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 1.6rem; color: var(--accent-orange);">
+            <i class="fa-solid fa-building-columns"></i>
+        </div>
+        <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 6px;">No Accounts Found</h3>
+        <p style="color: var(--text-muted); font-size: 0.88rem; max-width: 440px; margin: 0 auto 20px;">
+            Set up your bank accounts, digital wallets, or credit cards to organize your finances and track net worth.
+        </p>
+        <button class="btn-primary" onclick="openModal('addAccountModal')">
+            <i class="fa-solid fa-plus"></i> Add Your First Account
+        </button>
+    </div>
+    {% else %}
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 20px;">
+        {% for acc in accounts %}
+        <div class="card" style="position: relative; display: flex; flex-direction: column; justify-content: space-between; border-top: 3px solid {{ acc.color or '#f97316' }}; transition: transform 0.2s ease, box-shadow 0.2s ease;">
+            <div>
+                <!-- Account Header -->
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px;">
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; font-size: 1.25rem; color: {{ acc.color or '#f97316' }}; border: 1px solid rgba(255,255,255,0.08);">
+                            <i class="fa-solid fa-{{ acc.icon or 'building-columns' }}"></i>
+                        </div>
+                        <div>
+                            <h3 style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-bottom: 2px;">{{ acc.name }}</h3>
+                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                <span style="font-size: 0.72rem; text-transform: capitalize; color: var(--text-dim); background: rgba(255,255,255,0.06); padding: 2px 8px; border-radius: 6px;">
+                                    {% if acc.type == 'bank' %}Bank Account
+                                    {% elif acc.type == 'credit_card' %}Credit Card
+                                    {% elif acc.type == 'wallet' %}Digital Wallet
+                                    {% elif acc.type == 'cash' %}Cash
+                                    {% else %}{{ acc.type }}{% endif %}
+                                </span>
+                                {% if acc.is_default == 1 %}
+                                <span style="font-size: 0.7rem; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: rgba(249, 115, 22, 0.15); color: #f97316; border: 1px solid rgba(249, 115, 22, 0.3);">
+                                    Primary
+                                </span>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Account Balance Display -->
+                <div style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: baseline;">
+                        <span style="font-size: 0.75rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.03em;">
+                            Current Balance
+                        </span>
+                        {% if acc.type == 'credit_card' %}
+                        <span style="font-size: 0.7rem; color: #f87171; font-weight: 600;">Outstanding Due</span>
+                        {% else %}
+                        <span style="font-size: 0.7rem; color: #34d399; font-weight: 600;">Available Funds</span>
+                        {% endif %}
+                    </div>
+                    <div style="font-size: 1.55rem; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; color: {% if acc.current_balance < 0 %}#f87171{% else %}#34d399{% endif %};">
+                        ₹ {{ "{:,.2f}".format(acc.current_balance) }}
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 0.75rem; color: var(--text-dim); border-top: 1px solid rgba(255,255,255,0.05); padding-top: 8px;">
+                        <span>Opening: ₹ {{ "{:,.2f}".format(acc.opening_balance) }}</span>
+                        <span>Currency: {{ acc.currency or 'INR' }}</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Card Actions -->
+            <div style="display: flex; justify-content: space-between; align-items: center; pt: 12px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 12px;">
+                <button class="btn-outline" style="font-size: 0.75rem; padding: 5px 10px;" onclick="openQuickTransfer({{ acc.id }}, '{{ acc.name|replace("'", "\\'") }}')">
+                    <i class="fa-solid fa-arrow-right-arrow-left"></i> Transfer
+                </button>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button class="btn-icon" title="Edit Account" onclick="openEditAccountModal({{ acc.id }}, '{{ acc.name|replace("'", "\\'") }}', '{{ acc.type }}', {{ acc.opening_balance }}, '{{ acc.color or '#f97316' }}', '{{ acc.icon or 'building-columns' }}', {{ acc.is_default }})">
+                        <i class="fa-solid fa-pen-to-square"></i>
+                    </button>
+                    {% if accounts|length > 1 %}
+                    <form action="{{ url_for('delete_financial_account', acc_id=acc.id) }}" method="POST" onsubmit="return confirm('Delete this account? Any associated transactions will be transferred to your primary account.');" style="display: inline;">
+                        <button type="submit" class="btn-icon" title="Delete Account" style="color: #ef4444;">
+                            <i class="fa-regular fa-trash-can"></i>
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+
+<!-- Section: Inter-Account Transfers History -->
+<div class="card" style="padding: 24px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+        <div>
+            <h2 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-clock-rotate-left" style="color: var(--accent-orange);"></i> Inter-Account Transfer History
+            </h2>
+            <p style="font-size: 0.8rem; color: var(--text-dim); margin-top: 2px;">
+                Direct funds transferred between accounts. Transfers maintain accurate individual account liquidity without counting as income or expense.
+            </p>
+        </div>
+        <button class="btn-outline" style="font-size: 0.8rem; padding: 6px 14px;" onclick="openModal('addTransferModal')">
+            <i class="fa-solid fa-plus"></i> New Transfer
+        </button>
+    </div>
+
+    {% if not transfers %}
+    <div style="text-align: center; padding: 36px 16px; color: var(--text-dim);">
+        <i class="fa-solid fa-arrow-right-arrow-left" style="font-size: 2rem; margin-bottom: 12px; opacity: 0.4;"></i>
+        <div style="font-size: 0.95rem; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;">No Transfers Yet</div>
+        <p style="font-size: 0.82rem; max-width: 420px; margin: 0 auto;">
+            When you move funds from one account to another (e.g. Bank to Cash ATM withdrawal, or paying a Credit Card bill), record it here.
+        </p>
+    </div>
+    {% else %}
+    <div class="table-responsive" style="overflow-x: auto;">
+        <table class="data-table" style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; font-size: 0.76rem; color: var(--text-dim); text-transform: uppercase;">
+                    <th style="padding: 12px 14px;">Date</th>
+                    <th style="padding: 12px 14px;">From Account</th>
+                    <th style="padding: 12px 14px; text-align: center;">Flow</th>
+                    <th style="padding: 12px 14px;">To Account</th>
+                    <th style="padding: 12px 14px;">Notes / Description</th>
+                    <th style="padding: 12px 14px; text-align: right;">Amount</th>
+                    <th style="padding: 12px 14px; text-align: right;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for t in transfers %}
+                <tr style="border-bottom: 1px solid rgba(255,255,255,0.04); font-size: 0.86rem;">
+                    <td style="padding: 12px 14px; color: var(--text-muted); white-space: nowrap;">
+                        <i class="fa-regular fa-calendar" style="margin-right: 5px; opacity: 0.6;"></i>{{ t.transfer_date }}
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="width: 26px; height: 26px; border-radius: 6px; background: rgba(255,255,255,0.06); display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; color: {{ t.from_account_color or '#f97316' }};">
+                                <i class="fa-solid fa-{{ t.from_account_icon or 'building-columns' }}"></i>
+                            </span>
+                            <span style="font-weight: 600;">{{ t.from_account_name }}</span>
+                        </div>
+                    </td>
+                    <td style="padding: 12px 14px; text-align: center; color: var(--accent-orange);">
+                        <i class="fa-solid fa-arrow-right"></i>
+                    </td>
+                    <td style="padding: 12px 14px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="width: 26px; height: 26px; border-radius: 6px; background: rgba(255,255,255,0.06); display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; color: {{ t.to_account_color or '#10b981' }};">
+                                <i class="fa-solid fa-{{ t.to_account_icon or 'building-columns' }}"></i>
+                            </span>
+                            <span style="font-weight: 600;">{{ t.to_account_name }}</span>
+                        </div>
+                    </td>
+                    <td style="padding: 12px 14px; color: var(--text-muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                        {{ t.notes or 'Inter-account transfer' }}
+                    </td>
+                    <td style="padding: 12px 14px; text-align: right; font-weight: 700; color: #60a5fa; white-space: nowrap;">
+                        ₹ {{ "{:,.2f}".format(t.amount) }}
+                    </td>
+                    <td style="padding: 12px 14px; text-align: right;">
+                        <form action="{{ url_for('delete_transfer', transfer_id=t.id) }}" method="POST" onsubmit="return confirm('Revert and delete this transfer? Balances will be recalculated.');" style="display: inline;">
+                            <button type="submit" class="btn-icon" title="Delete Transfer" style="color: #ef4444;">
+                                <i class="fa-regular fa-trash-can"></i>
+                            </button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Modal: Add Account -->
+<div class="modal-overlay" id="addAccountModal">
+    <div class="modal-card" style="max-width: 480px; width: 90%;">
+        <div class="modal-header">
+            <h3 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-building-columns" style="color: var(--accent-orange);"></i> Add Financial Account
+            </h3>
+            <button onclick="closeModal('addAccountModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form action="{{ url_for('add_account') }}" method="POST">
+            <div class="form-group">
+                <label>Account Name</label>
+                <input type="text" name="name" required class="form-input" placeholder="e.g. HDFC Salary Bank, Personal Wallet, Amex Platinum">
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Account Type</label>
+                    <select name="type" class="form-select" required>
+                        <option value="bank">Bank Account</option>
+                        <option value="wallet">Digital Wallet</option>
+                        <option value="cash">Cash / Liquid</option>
+                        <option value="credit_card">Credit Card</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Opening Balance (₹)</label>
+                    <input type="number" step="0.01" name="opening_balance" class="form-input" placeholder="0.00" value="0.00">
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Card Color</label>
+                    <select name="color" class="form-select">
+                        <option value="#f97316">Sunset Orange</option>
+                        <option value="#10b981">Emerald Green</option>
+                        <option value="#3b82f6">Sapphire Blue</option>
+                        <option value="#8b5cf6">Electric Purple</option>
+                        <option value="#ec4899">Rose Pink</option>
+                        <option value="#06b6d4">Cyan Wave</option>
+                        <option value="#eab308">Amber Gold</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Icon</label>
+                    <select name="icon" class="form-select">
+                        <option value="building-columns">Bank Columns</option>
+                        <option value="wallet">Wallet</option>
+                        <option value="money-bill-wave">Cash Bill</option>
+                        <option value="credit-card">Credit Card</option>
+                        <option value="piggy-bank">Piggy Bank</option>
+                        <option value="vault">Vault</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="add_is_default" name="is_default" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="add_is_default" style="margin-bottom: 0; cursor: pointer; font-size: 0.85rem;">Set as Primary Default Account</label>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+                <button type="button" class="btn-outline" onclick="closeModal('addAccountModal')">Cancel</button>
+                <button type="submit" class="btn-primary">Create Account</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Edit Account -->
+<div class="modal-overlay" id="editAccountModal">
+    <div class="modal-card" style="max-width: 480px; width: 90%;">
+        <div class="modal-header">
+            <h3 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-pen-to-square" style="color: var(--accent-orange);"></i> Edit Financial Account
+            </h3>
+            <button onclick="closeModal('editAccountModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form id="editAccountForm" method="POST">
+            <div class="form-group">
+                <label>Account Name</label>
+                <input type="text" name="name" id="edit_acc_name" required class="form-input">
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Account Type</label>
+                    <select name="type" id="edit_acc_type" class="form-select" required>
+                        <option value="bank">Bank Account</option>
+                        <option value="wallet">Digital Wallet</option>
+                        <option value="cash">Cash / Liquid</option>
+                        <option value="credit_card">Credit Card</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Opening Balance (₹)</label>
+                    <input type="number" step="0.01" name="opening_balance" id="edit_acc_opening_balance" class="form-input" required>
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Card Color</label>
+                    <select name="color" id="edit_acc_color" class="form-select">
+                        <option value="#f97316">Sunset Orange</option>
+                        <option value="#10b981">Emerald Green</option>
+                        <option value="#3b82f6">Sapphire Blue</option>
+                        <option value="#8b5cf6">Electric Purple</option>
+                        <option value="#ec4899">Rose Pink</option>
+                        <option value="#06b6d4">Cyan Wave</option>
+                        <option value="#eab308">Amber Gold</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Icon</label>
+                    <select name="icon" id="edit_acc_icon" class="form-select">
+                        <option value="building-columns">Bank Columns</option>
+                        <option value="wallet">Wallet</option>
+                        <option value="money-bill-wave">Cash Bill</option>
+                        <option value="credit-card">Credit Card</option>
+                        <option value="piggy-bank">Piggy Bank</option>
+                        <option value="vault">Vault</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="edit_acc_is_default" name="is_default" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="edit_acc_is_default" style="margin-bottom: 0; cursor: pointer; font-size: 0.85rem;">Set as Primary Default Account</label>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+                <button type="button" class="btn-outline" onclick="closeModal('editAccountModal')">Cancel</button>
+                <button type="submit" class="btn-primary">Save Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal: Transfer Money Between Accounts -->
+<div class="modal-overlay" id="addTransferModal">
+    <div class="modal-card" style="max-width: 480px; width: 90%;">
+        <div class="modal-header">
+            <h3 style="font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-arrow-right-arrow-left" style="color: var(--accent-orange);"></i> Transfer Funds
+            </h3>
+            <button onclick="closeModal('addTransferModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form action="{{ url_for('add_transfer') }}" method="POST" id="transferForm">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>From Account (Source)</label>
+                    <select name="from_account_id" id="transfer_from_account" class="form-select" required>
+                        {% for acc in accounts %}
+                        <option value="{{ acc.id }}">{{ acc.name }} (₹{{ "{:,.0f}".format(acc.current_balance) }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>To Account (Destination)</label>
+                    <select name="to_account_id" id="transfer_to_account" class="form-select" required>
+                        {% for acc in accounts %}
+                        <option value="{{ acc.id }}" {% if loop.index == 2 %}selected{% endif %}>{{ acc.name }} (₹{{ "{:,.0f}".format(acc.current_balance) }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="form-group">
+                    <label>Transfer Amount (₹)</label>
+                    <input type="number" step="0.01" min="0.01" name="amount" required class="form-input" placeholder="5000.00">
+                </div>
+                <div class="form-group">
+                    <label>Transfer Date</label>
+                    <input type="date" name="transfer_date" id="transfer_date_input" required class="form-input">
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Notes / Memo</label>
+                <input type="text" name="notes" class="form-input" placeholder="e.g. ATM cash withdrawal, Credit card bill settlement">
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
+                <button type="button" class="btn-outline" onclick="closeModal('addTransferModal')">Cancel</button>
+                <button type="submit" class="btn-primary">Execute Transfer</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    // Set default transfer date to today
+    const dateInput = document.getElementById('transfer_date_input');
+    if (dateInput) {
+        const today = new Date().toISOString().split('T')[0];
+        dateInput.value = today;
+    }
+});
+
+function openQuickTransfer(sourceId, sourceName) {
+    const fromSelect = document.getElementById('transfer_from_account');
+    if (fromSelect) {
+        fromSelect.value = sourceId;
+    }
+    openModal('addTransferModal');
+}
+
+function openEditAccountModal(id, name, type, openingBal, color, icon, isDefault) {
+    const form = document.getElementById('editAccountForm');
+    form.action = '/accounts/edit/' + id;
+    document.getElementById('edit_acc_name').value = name;
+    document.getElementById('edit_acc_type').value = type;
+    document.getElementById('edit_acc_opening_balance').value = openingBal;
+    document.getElementById('edit_acc_color').value = color;
+    document.getElementById('edit_acc_icon').value = icon;
+    document.getElementById('edit_acc_is_default').checked = (isDefault === 1 || isDefault === true);
+    openModal('editAccountModal');
+}
+
+// Client validation: prevent transferring to the same account
+document.getElementById('transferForm')?.addEventListener('submit', function(e) {
+    const fromVal = document.getElementById('transfer_from_account').value;
+    const toVal = document.getElementById('transfer_to_account').value;
+    if (fromVal === toVal) {
+        e.preventDefault();
+        alert('Source and destination accounts cannot be the same!');
+    }
+});
+</script>
+{% endblock %}

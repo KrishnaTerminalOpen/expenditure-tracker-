@@ -22,7 +22,7 @@ from flask import (
     session, flash, jsonify, Response, make_response
 )
 from dotenv import load_dotenv
-from database import get_db, init_db, hash_pw, check_pw
+from database import get_db, init_db, hash_pw, check_pw, sync_account_balance
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 
@@ -434,6 +434,7 @@ def inject_user_context():
     user = get_current_user()
     budget_set = True if user else False
     unread_count = 0
+    user_accounts = []
     if user:
         if 'unread_notifs_count' in session:
             unread_count = session['unread_notifs_count']
@@ -446,11 +447,20 @@ def inject_user_context():
                 conn.close()
             except Exception:
                 unread_count = 0
+
+        try:
+            conn = get_db()
+            user_accounts = conn.execute("SELECT id, name, type, opening_balance, current_balance, color, icon, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (user['id'],)).fetchall()
+            conn.close()
+        except Exception:
+            user_accounts = []
+
     return {
         'current_user': user,
         'budget_is_set': budget_set,
         'google_client_id': GOOGLE_CLIENT_ID,
-        'unread_notifs_count': unread_count
+        'unread_notifs_count': unread_count,
+        'user_accounts': user_accounts
     }
 
 @app.before_request
@@ -1227,6 +1237,34 @@ def dashboard():
     total_goals_target = sum(g['target_amount'] for g in goals_rows)
     goals_progress_pct = round((total_goals_saved / total_goals_target) * 100) if total_goals_target > 0 else 0
 
+    # Accounts, Net Worth & Cash Flow Metrics (Module 1)
+    acc_rows = conn.execute("SELECT id, name, type, current_balance, icon, color FROM accounts WHERE user_id = ? ORDER BY is_default DESC, current_balance DESC", (uid,)).fetchall()
+    net_worth = sum(float(a['current_balance'] or 0.0) for a in acc_rows)
+    total_assets = sum(float(a['current_balance'] or 0.0) for a in acc_rows if float(a['current_balance'] or 0.0) > 0)
+    total_liabilities = sum(abs(float(a['current_balance'] or 0.0)) for a in acc_rows if float(a['current_balance'] or 0.0) < 0)
+
+    curr_month_str = today.strftime('%Y-%m')
+    total_income = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_month_str)).fetchone()[0] or 0.0
+    cash_flow = total_income - total_expenses
+    savings_rate = round(((total_income - total_expenses) / total_income) * 100, 1) if total_income > 0 else 0.0
+
+    # 6-Month Income vs Expense Trend
+    chart_months = []
+    chart_income_data = []
+    chart_expense_data = []
+    for i in range(5, -1, -1):
+        y = today.year
+        m = today.month - i
+        while m <= 0:
+            m += 12
+            y -= 1
+        m_prefix = f"{y:04d}-{m:02d}"
+        chart_months.append(calendar.month_abbr[m])
+        inc_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
+        exp_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
+        chart_income_data.append(round(inc_m, 2))
+        chart_expense_data.append(round(exp_m, 2))
+
     conn.close()
 
     dash_context = {
@@ -1260,7 +1298,17 @@ def dashboard():
         'total_goals_saved': total_goals_saved,
         'total_goals_target': total_goals_target,
         'goals_progress_pct': goals_progress_pct,
-        'goals_rows': goals_rows[:3]
+        'goals_rows': goals_rows[:3],
+        'net_worth': net_worth,
+        'total_assets': total_assets,
+        'total_liabilities': total_liabilities,
+        'total_income': total_income,
+        'cash_flow': cash_flow,
+        'savings_rate': savings_rate,
+        'accounts_list': acc_rows,
+        'chart_months': chart_months,
+        'chart_income_data': chart_income_data,
+        'chart_expense_data': chart_expense_data
     }
     _DASHBOARD_CACHE[uid] = (dash_context, now + 30)
 
@@ -1356,9 +1404,10 @@ def expenses():
     offset = (page - 1) * per_page
     paged_expenses = all_rows[offset:offset + per_page]
 
-    # Categories and Payment methods for modals & filter (in-memory cached)
+    # Categories, Payment methods and Accounts for modals & filter (in-memory cached)
     categories = get_user_categories(uid, conn)
     payment_methods = get_user_payment_methods(uid, conn)
+    accounts = conn.execute("SELECT id, name, type, current_balance, icon, color, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
 
     conn.close()
 
@@ -1369,6 +1418,8 @@ def expenses():
         expenses=paged_expenses,
         categories=categories,
         payment_methods=payment_methods,
+        accounts=accounts,
+        account_filter=account_filter if 'account_filter' in locals() else '',
         total_count=total_count,
         page=page,
         total_pages=total_pages,
@@ -1395,12 +1446,31 @@ def add_expense():
         date_val += " " + datetime.now().strftime('%H:%M:%S')
 
     conn = get_db()
+
+    # Determine linked account
+    acc_id_raw = request.form.get('account_id')
+    account_id = None
+    if acc_id_raw:
+        try:
+            account_id = int(acc_id_raw)
+        except (ValueError, TypeError):
+            account_id = None
+
+    if not account_id:
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (user['id'],)).fetchone()
+        if not def_acc:
+            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (user['id'],)).fetchone()
+        account_id = def_acc['id'] if def_acc else None
+
     cur = conn.execute("""
-        INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (user['id'], title, amount, category, payment_method, date_val, notes))
+        INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (user['id'], title, amount, category, payment_method, date_val, notes, account_id))
     conn.commit()
     new_id = getattr(cur, 'lastrowid', None)
+
+    if account_id:
+        sync_account_balance(account_id, conn)
 
     # Check category budget alert (optimized single query)
     try:
@@ -1439,6 +1509,7 @@ def add_expense():
                 "amount": amount,
                 "category": category,
                 "payment_method": payment_method,
+                "account_id": account_id,
                 "expense_date": date_val,
                 "notes": notes
             }
@@ -1458,12 +1529,32 @@ def edit_expense(exp_id):
     notes = request.form.get('notes', '').strip()
 
     conn = get_db()
+    old_exp = conn.execute("SELECT account_id FROM expenses WHERE id = ? AND user_id = ?", (exp_id, user['id'])).fetchone()
+    old_acc_id = old_exp['account_id'] if old_exp else None
+
+    acc_id_raw = request.form.get('account_id')
+    account_id = None
+    if acc_id_raw:
+        try:
+            account_id = int(acc_id_raw)
+        except (ValueError, TypeError):
+            account_id = None
+
+    if not account_id:
+        account_id = old_acc_id
+
     conn.execute("""
         UPDATE expenses
-        SET title = ?, amount = ?, category = ?, payment_method = ?, notes = ?
+        SET title = ?, amount = ?, category = ?, payment_method = ?, notes = ?, account_id = ?
         WHERE id = ? AND user_id = ?
-    """, (title, amount, category, payment_method, notes, exp_id, user['id']))
+    """, (title, amount, category, payment_method, notes, account_id, exp_id, user['id']))
     conn.commit()
+
+    if account_id:
+        sync_account_balance(account_id, conn)
+    if old_acc_id and old_acc_id != account_id:
+        sync_account_balance(old_acc_id, conn)
+
     conn.close()
     invalidate_dashboard_cache(user['id'])
     invalidate_user_cache(user['id'])
@@ -1477,8 +1568,15 @@ def delete_expense(exp_id):
     user = get_current_user()
     conn = get_db()
     try:
+        old_exp = conn.execute("SELECT account_id FROM expenses WHERE id = ? AND user_id = ?", (exp_id, user['id'])).fetchone()
+        old_acc_id = old_exp['account_id'] if old_exp else None
+
         conn.execute("DELETE FROM expenses WHERE id = ? AND user_id = ?", (exp_id, user['id']))
         conn.commit()
+
+        if old_acc_id:
+            sync_account_balance(old_acc_id, conn)
+
         invalidate_dashboard_cache(user['id'])
         flash("Expense removed.", "info")
     except Exception as e:
@@ -2710,6 +2808,515 @@ def savings_goal_deposit(goal_id):
 
 
 # ==========================================
+# MODULE: ACCOUNTS & TRANSFERS (MODULE 1)
+# ==========================================
+
+@app.route('/accounts', methods=['GET'])
+@login_required
+def accounts():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    conn = get_db()
+
+    # Fetch accounts
+    accounts = conn.execute("""
+        SELECT * FROM accounts
+        WHERE user_id = ?
+        ORDER BY is_default DESC, id ASC
+    """, (uid,)).fetchall()
+
+    net_worth = sum(float(a['current_balance'] or 0.0) for a in accounts)
+    total_assets = sum(float(a['current_balance'] or 0.0) for a in accounts if float(a['current_balance'] or 0.0) > 0)
+    total_liabilities = sum(abs(float(a['current_balance'] or 0.0)) for a in accounts if float(a['current_balance'] or 0.0) < 0)
+
+    # Fetch transfers with account names
+    transfers = conn.execute("""
+        SELECT t.*,
+               f.name as from_account_name, f.type as from_account_type, f.icon as from_account_icon, f.color as from_account_color,
+               to_acc.name as to_account_name, to_acc.type as to_account_type, to_acc.icon as to_account_icon, to_acc.color as to_account_color
+        FROM transfers t
+        JOIN accounts f ON t.from_account_id = f.id
+        JOIN accounts to_acc ON t.to_account_id = to_acc.id
+        WHERE t.user_id = ?
+        ORDER BY t.transfer_date DESC, t.id DESC
+        LIMIT 30
+    """, (uid,)).fetchall()
+
+    conn.close()
+
+    return render_template(
+        'accounts.html',
+        user=user,
+        current_page='accounts',
+        accounts=accounts,
+        transfers=transfers,
+        net_worth=net_worth,
+        total_assets=total_assets,
+        total_liabilities=total_liabilities
+    )
+
+@app.route('/accounts/add', methods=['POST'])
+@login_required
+def add_account():
+    user = get_current_user()
+    uid = user['id']
+    name = request.form.get('name', '').strip()
+    acc_type = request.form.get('type', 'bank').strip().lower()
+    if acc_type not in ['bank', 'cash', 'wallet', 'credit_card']:
+        acc_type = 'bank'
+
+    try:
+        opening_balance = float(request.form.get('opening_balance', 0.0))
+    except (ValueError, TypeError):
+        opening_balance = 0.0
+
+    color = request.form.get('color', '#3b82f6').strip()
+    icon = request.form.get('icon', 'building-columns').strip()
+    is_default = 1 if request.form.get('is_default') in ['1', 'on', 'true'] else 0
+
+    if not name:
+        flash("Account name is required.", "danger")
+        return redirect(url_for('accounts'))
+
+    conn = get_db()
+    try:
+        if is_default == 1:
+            conn.execute("UPDATE accounts SET is_default = 0 WHERE user_id = ?", (uid,))
+
+        cur = conn.execute("""
+            INSERT INTO accounts (user_id, name, type, opening_balance, current_balance, color, icon, is_default)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (uid, name, acc_type, opening_balance, opening_balance, color, icon, is_default))
+        conn.commit()
+        new_id = getattr(cur, 'lastrowid', None)
+        if new_id:
+            sync_account_balance(new_id, conn)
+
+        invalidate_dashboard_cache(uid)
+        flash(f"Account '{name}' created successfully with opening balance of ₹{opening_balance:,.0f}!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error creating account: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('accounts'))
+
+@app.route('/accounts/edit/<int:acc_id>', methods=['POST'])
+@login_required
+def edit_account(acc_id):
+    user = get_current_user()
+    uid = user['id']
+    name = request.form.get('name', '').strip()
+    acc_type = request.form.get('type', 'bank').strip().lower()
+    if acc_type not in ['bank', 'cash', 'wallet', 'credit_card']:
+        acc_type = 'bank'
+
+    try:
+        opening_balance = float(request.form.get('opening_balance', 0.0))
+    except (ValueError, TypeError):
+        opening_balance = 0.0
+
+    color = request.form.get('color', '#3b82f6').strip()
+    icon = request.form.get('icon', 'building-columns').strip()
+    is_default = 1 if request.form.get('is_default') in ['1', 'on', 'true'] else 0
+
+    if not name:
+        flash("Account name is required.", "danger")
+        return redirect(url_for('accounts'))
+
+    conn = get_db()
+    try:
+        existing = conn.execute("SELECT id FROM accounts WHERE id = ? AND user_id = ?", (acc_id, uid)).fetchone()
+        if not existing:
+            flash("Account not found.", "warning")
+            return redirect(url_for('accounts'))
+
+        if is_default == 1:
+            conn.execute("UPDATE accounts SET is_default = 0 WHERE user_id = ?", (uid,))
+
+        conn.execute("""
+            UPDATE accounts
+            SET name = ?, type = ?, opening_balance = ?, color = ?, icon = ?, is_default = ?
+            WHERE id = ? AND user_id = ?
+        """, (name, acc_type, opening_balance, color, icon, is_default, acc_id, uid))
+        conn.commit()
+
+        sync_account_balance(acc_id, conn)
+        invalidate_dashboard_cache(uid)
+        flash(f"Account '{name}' updated successfully!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error updating account: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('accounts'))
+
+@app.route('/accounts/delete/<int:acc_id>', methods=['POST'])
+@login_required
+def delete_financial_account(acc_id):
+    user = get_current_user()
+    uid = user['id']
+    conn = get_db()
+    try:
+        existing = conn.execute("SELECT * FROM accounts WHERE id = ? AND user_id = ?", (acc_id, uid)).fetchone()
+        if not existing:
+            flash("Account not found.", "warning")
+            return redirect(url_for('accounts'))
+
+        acc_count = conn.execute("SELECT COUNT(*) FROM accounts WHERE user_id = ?", (uid,)).fetchone()[0]
+        if acc_count <= 1:
+            flash("Cannot delete your only account. SpendWise requires at least one active account.", "warning")
+            return redirect(url_for('accounts'))
+
+        other_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND id != ? ORDER BY is_default DESC, id ASC LIMIT 1", (uid, acc_id)).fetchone()
+        fallback_id = other_acc['id']
+
+        conn.execute("UPDATE expenses SET account_id = ? WHERE account_id = ? AND user_id = ?", (fallback_id, acc_id, uid))
+        conn.execute("UPDATE income SET account_id = ? WHERE account_id = ? AND user_id = ?", (fallback_id, acc_id, uid))
+        conn.execute("DELETE FROM transfers WHERE (from_account_id = ? OR to_account_id = ?) AND user_id = ?", (acc_id, acc_id, uid))
+        conn.execute("DELETE FROM accounts WHERE id = ? AND user_id = ?", (acc_id, uid))
+
+        if existing['is_default'] == 1:
+            conn.execute("UPDATE accounts SET is_default = 1 WHERE id = ?", (fallback_id,))
+
+        conn.commit()
+        sync_account_balance(fallback_id, conn)
+        invalidate_dashboard_cache(uid)
+        flash(f"Account '{existing['name']}' deleted. Associated transactions moved to your primary account.", "info")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error deleting account: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('accounts'))
+
+@app.route('/transfers/add', methods=['POST'])
+@login_required
+def add_transfer():
+    user = get_current_user()
+    uid = user['id']
+
+    try:
+        from_id = int(request.form.get('from_account_id', 0))
+        to_id = int(request.form.get('to_account_id', 0))
+        amount = float(request.form.get('amount', 0.0))
+    except (ValueError, TypeError):
+        flash("Invalid transfer accounts or amount.", "danger")
+        return redirect(url_for('accounts'))
+
+    transfer_date = request.form.get('transfer_date', date.today().strftime('%Y-%m-%d')).strip()
+    notes = request.form.get('notes', '').strip()
+
+    if from_id == to_id:
+        flash("Transfer destination account must be different from source account.", "warning")
+        return redirect(url_for('accounts'))
+
+    if amount <= 0:
+        flash("Transfer amount must be greater than ₹0.", "warning")
+        return redirect(url_for('accounts'))
+
+    conn = get_db()
+    try:
+        from_acc = conn.execute("SELECT id, name FROM accounts WHERE id = ? AND user_id = ?", (from_id, uid)).fetchone()
+        to_acc = conn.execute("SELECT id, name FROM accounts WHERE id = ? AND user_id = ?", (to_id, uid)).fetchone()
+
+        if not from_acc or not to_acc:
+            flash("Invalid account selected for transfer.", "danger")
+            return redirect(url_for('accounts'))
+
+        conn.execute("""
+            INSERT INTO transfers (user_id, from_account_id, to_account_id, amount, transfer_date, notes)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (uid, from_id, to_id, amount, transfer_date, notes))
+        conn.commit()
+
+        sync_account_balance(from_id, conn)
+        sync_account_balance(to_id, conn)
+        invalidate_dashboard_cache(uid)
+
+        flash(f"Successfully transferred ₹{amount:,.0f} from {from_acc['name']} to {to_acc['name']}!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error recording transfer: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('accounts'))
+
+@app.route('/transfers/delete/<int:transfer_id>', methods=['POST'])
+@login_required
+def delete_transfer(transfer_id):
+    user = get_current_user()
+    uid = user['id']
+    conn = get_db()
+    try:
+        tr = conn.execute("SELECT * FROM transfers WHERE id = ? AND user_id = ?", (transfer_id, uid)).fetchone()
+        if not tr:
+            flash("Transfer not found.", "warning")
+            return redirect(url_for('accounts'))
+
+        from_id = tr['from_account_id']
+        to_id = tr['to_account_id']
+
+        conn.execute("DELETE FROM transfers WHERE id = ? AND user_id = ?", (transfer_id, uid))
+        conn.commit()
+
+        sync_account_balance(from_id, conn)
+        sync_account_balance(to_id, conn)
+        invalidate_dashboard_cache(uid)
+
+        flash("Transfer record deleted and account balances reverted.", "info")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error deleting transfer: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('accounts'))
+
+
+# ==========================================
+# MODULE: INCOME MANAGEMENT (MODULE 1)
+# ==========================================
+
+@app.route('/income', methods=['GET'])
+@login_required
+def income():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    conn = get_db()
+
+    search_query = request.args.get('search', '').strip()
+    source_filter = request.args.get('source', '').strip()
+    account_filter = request.args.get('account', '').strip()
+    page = int(request.args.get('page', 1))
+    per_page = 10
+
+    sql = """
+        SELECT i.*, a.name as account_name, a.icon as account_icon, a.color as account_color, a.type as account_type
+        FROM income i
+        LEFT JOIN accounts a ON i.account_id = a.id
+        WHERE i.user_id = ?
+    """
+    params = [uid]
+
+    if search_query:
+        sql += " AND (i.title LIKE ? OR i.notes LIKE ? OR i.source LIKE ?)"
+        wild = f"%{search_query}%"
+        params.extend([wild, wild, wild])
+
+    if source_filter and source_filter != 'All':
+        sql += " AND i.source = ?"
+        params.append(source_filter)
+
+    if account_filter and account_filter != 'All':
+        try:
+            sql += " AND i.account_id = ?"
+            params.append(int(account_filter))
+        except ValueError:
+            pass
+
+    sql += " ORDER BY i.income_date DESC, i.id DESC"
+
+    all_rows = conn.execute(sql, params).fetchall()
+    total_count = len(all_rows)
+    total_pages = max(1, (total_count + per_page - 1) // per_page)
+    offset = (page - 1) * per_page
+    paged_income = all_rows[offset:offset + per_page]
+
+    # Metrics
+    curr_month = date.today().strftime('%Y-%m')
+    total_income_all = sum(float(r['amount'] or 0.0) for r in all_rows)
+    month_income_rows = conn.execute("SELECT amount, is_recurring FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_month)).fetchall()
+    total_income_month = sum(float(r['amount'] or 0.0) for r in month_income_rows)
+    recurring_income_month = sum(float(r['amount'] or 0.0) for r in month_income_rows if r['is_recurring'] == 1)
+
+    source_stats = conn.execute("""
+        SELECT source, SUM(amount) as s_amt
+        FROM income
+        WHERE user_id = ?
+        GROUP BY source
+        ORDER BY s_amt DESC
+        LIMIT 1
+    """, (uid,)).fetchone()
+    top_source = source_stats['source'] if source_stats else 'None'
+    top_source_amount = float(source_stats['s_amt'] or 0.0) if source_stats else 0.0
+
+    accounts = conn.execute("SELECT id, name, type, current_balance, icon, color, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
+
+    conn.close()
+
+    return render_template(
+        'income.html',
+        user=user,
+        current_page='income',
+        income_list=paged_income,
+        accounts=accounts,
+        total_income_all=total_income_all,
+        total_income_month=total_income_month,
+        recurring_income_month=recurring_income_month,
+        top_source=top_source,
+        top_source_amount=top_source_amount,
+        page=page,
+        total_pages=total_pages,
+        total_count=total_count,
+        search_query=search_query,
+        source_filter=source_filter,
+        account_filter=account_filter
+    )
+
+@app.route('/income/add', methods=['POST'])
+@login_required
+def add_income():
+    user = get_current_user()
+    uid = user['id']
+    title = request.form.get('title', '').strip()
+    try:
+        amount = float(request.form.get('amount', 0.0))
+    except (ValueError, TypeError):
+        amount = 0.0
+
+    source = request.form.get('source', 'salary').strip().lower()
+    income_date = request.form.get('income_date', date.today().strftime('%Y-%m-%d')).strip()
+    is_recurring = 1 if request.form.get('is_recurring') in ['1', 'on', 'true'] else 0
+    notes = request.form.get('notes', '').strip()
+
+    if not title or amount <= 0:
+        flash("Title and positive income amount are required.", "danger")
+        return redirect(url_for('income'))
+
+    conn = get_db()
+    acc_id_raw = request.form.get('account_id')
+    account_id = None
+    if acc_id_raw:
+        try:
+            account_id = int(acc_id_raw)
+        except (ValueError, TypeError):
+            account_id = None
+
+    if not account_id:
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+        if not def_acc:
+            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (uid,)).fetchone()
+        account_id = def_acc['id'] if def_acc else None
+
+    if not account_id:
+        flash("No account available to deposit income into. Please create an account first.", "danger")
+        return redirect(url_for('income'))
+
+    try:
+        conn.execute("""
+            INSERT INTO income (user_id, account_id, source, title, amount, income_date, is_recurring, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (uid, account_id, source, title, amount, income_date, is_recurring, notes))
+        conn.commit()
+        sync_account_balance(account_id, conn)
+        invalidate_dashboard_cache(uid)
+
+        flash(f"🎉 Recorded ₹{amount:,.0f} income from {title}!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error adding income: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('income'))
+
+@app.route('/income/edit/<int:inc_id>', methods=['POST'])
+@login_required
+def edit_income(inc_id):
+    user = get_current_user()
+    uid = user['id']
+    title = request.form.get('title', '').strip()
+    try:
+        amount = float(request.form.get('amount', 0.0))
+    except (ValueError, TypeError):
+        amount = 0.0
+
+    source = request.form.get('source', 'salary').strip().lower()
+    income_date = request.form.get('income_date', date.today().strftime('%Y-%m-%d')).strip()
+    is_recurring = 1 if request.form.get('is_recurring') in ['1', 'on', 'true'] else 0
+    notes = request.form.get('notes', '').strip()
+
+    if not title or amount <= 0:
+        flash("Title and positive income amount are required.", "danger")
+        return redirect(url_for('income'))
+
+    conn = get_db()
+    try:
+        old_inc = conn.execute("SELECT * FROM income WHERE id = ? AND user_id = ?", (inc_id, uid)).fetchone()
+        if not old_inc:
+            flash("Income entry not found.", "warning")
+            return redirect(url_for('income'))
+
+        old_acc_id = old_inc['account_id']
+        acc_id_raw = request.form.get('account_id')
+        try:
+            new_acc_id = int(acc_id_raw) if acc_id_raw else old_acc_id
+        except (ValueError, TypeError):
+            new_acc_id = old_acc_id
+
+        conn.execute("""
+            UPDATE income
+            SET account_id = ?, source = ?, title = ?, amount = ?, income_date = ?, is_recurring = ?, notes = ?
+            WHERE id = ? AND user_id = ?
+        """, (new_acc_id, source, title, amount, income_date, is_recurring, notes, inc_id, uid))
+        conn.commit()
+
+        sync_account_balance(new_acc_id, conn)
+        if old_acc_id != new_acc_id:
+            sync_account_balance(old_acc_id, conn)
+
+        invalidate_dashboard_cache(uid)
+        flash("Income updated successfully!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error updating income: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('income'))
+
+@app.route('/income/delete/<int:inc_id>', methods=['POST'])
+@login_required
+def delete_income(inc_id):
+    user = get_current_user()
+    uid = user['id']
+    conn = get_db()
+    try:
+        old_inc = conn.execute("SELECT account_id FROM income WHERE id = ? AND user_id = ?", (inc_id, uid)).fetchone()
+        if not old_inc:
+            flash("Income entry not found.", "warning")
+            return redirect(url_for('income'))
+
+        acc_id = old_inc['account_id']
+        conn.execute("DELETE FROM income WHERE id = ? AND user_id = ?", (inc_id, uid))
+        conn.commit()
+
+        if acc_id:
+            sync_account_balance(acc_id, conn)
+
+        invalidate_dashboard_cache(uid)
+        flash("Income entry removed.", "info")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error removing income: {str(e)}", "danger")
+    finally:
+        conn.close()
+
+    return redirect(url_for('income'))
+
+
+# ==========================================
 # SMART CSV BANK STATEMENT IMPORT ENGINE
 # ==========================================
 
@@ -3050,13 +3657,20 @@ def import_statement():
             return redirect(url_for('expenses'))
 
         conn = get_db()
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (user['id'],)).fetchone()
+        if not def_acc:
+            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (user['id'],)).fetchone()
+        target_acc_id = def_acc['id'] if def_acc else None
+
         for t in transactions:
             conn.execute("""
-                INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (user['id'], t['title'], t['amount'], t['category'], t['payment_method'], t['expense_date'], t.get('notes', 'Imported Statement')))
+                INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (user['id'], t['title'], t['amount'], t['category'], t['payment_method'], t['expense_date'], t.get('notes', 'Imported Statement'), target_acc_id))
 
         conn.commit()
+        if target_acc_id:
+            sync_account_balance(target_acc_id, conn)
         conn.close()
         invalidate_dashboard_cache(user['id'])
 
