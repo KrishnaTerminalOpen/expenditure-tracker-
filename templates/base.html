@@ -199,7 +199,7 @@
             </header>
 
             <!-- Page Dynamic Body -->
-            <div class="page-container">
+            <div class="page-container" id="pageContainer" style="transition: opacity 0.14s ease;">
                 <!-- Flash messages -->
                 {% with messages = get_flashed_messages(with_categories=true) %}
                     {% if messages %}
@@ -1334,36 +1334,167 @@
             animateCounters();
             finishLoadingBar();
 
-            // Instant click feedback: start progress bar on any link navigation
+            // Smooth PJAX Navigation & Hover HTML Cache (eliminates jarring full-page reload lag)
+            const _pjaxCache = new Map(); // url -> { html, ts }
+            const _pjaxInflight = new Map();
+
+            function isPjaxEligible(link, href) {
+                if (!href || !href.startsWith('/') || href.startsWith('//')) return false;
+                if (link.target === '_blank' || link.hasAttribute('download')) return false;
+                const blocked = ['/logout', '/export', '/receipts/', '/api/', '/auth', '/login', '/register', '/delete', '/sw.js', '/manifest.json'];
+                return !blocked.some(b => href.includes(b));
+            }
+
+            async function fetchPageHtml(url, allowCache = true) {
+                if (allowCache) {
+                    const cached = _pjaxCache.get(url);
+                    if (cached && (Date.now() - cached.ts) < 20000) {
+                        return cached.html;
+                    }
+                }
+                if (_pjaxInflight.has(url)) {
+                    return _pjaxInflight.get(url);
+                }
+                const p = fetch(url, { headers: { 'X-PJAX': '1' } })
+                    .then(res => {
+                        if (res.redirected && res.url.includes('/login')) {
+                            window.location.href = res.url;
+                            return null;
+                        }
+                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                        return res.text();
+                    })
+                    .then(html => {
+                        if (html) _pjaxCache.set(url, { html, ts: Date.now() });
+                        _pjaxInflight.delete(url);
+                        return html;
+                    })
+                    .catch(err => {
+                        _pjaxInflight.delete(url);
+                        throw err;
+                    });
+                _pjaxInflight.set(url, p);
+                return p;
+            }
+
+            function updateActiveNavLink(url) {
+                const path = new URL(url, window.location.origin).pathname;
+                document.querySelectorAll('.nav-item, .mobile-nav-link').forEach(el => {
+                    const h = el.getAttribute('href');
+                    if (!h) return;
+                    const elPath = new URL(h, window.location.origin).pathname;
+                    if (elPath === path) {
+                        el.classList.add('active');
+                    } else {
+                        el.classList.remove('active');
+                    }
+                });
+            }
+
+            function runScriptsInElement(el) {
+                if (!el) return;
+                el.querySelectorAll('script').forEach(oldScript => {
+                    const newScript = document.createElement('script');
+                    if (oldScript.src) {
+                        newScript.src = oldScript.src;
+                    } else {
+                        // Rewrite DOMContentLoaded listeners in swapped page scripts so they run immediately
+                        const code = oldScript.textContent || '';
+                        newScript.textContent = code.replace(/document\.addEventListener\(\s*['"]DOMContentLoaded['"]\s*,/g, '(function(fn){try{fn();}catch(e){console.error(e);}})(');
+                    }
+                    oldScript.parentNode.replaceChild(newScript, oldScript);
+                });
+            }
+
+            async function pjaxNavigate(url, pushState = true) {
+                const container = document.getElementById('pageContainer');
+                const pjaxScripts = document.getElementById('pjaxScripts');
+                if (!container) {
+                    window.location.href = url;
+                    return;
+                }
+
+                startLoadingBar();
+                updateActiveNavLink(url);
+                container.style.opacity = '0.45';
+
+                // Close mobile sidebar if open
+                const sidebar = document.querySelector('.sidebar');
+                const overlay = document.getElementById('sidebarOverlay');
+                if (sidebar && sidebar.classList.contains('open')) {
+                    sidebar.classList.remove('open');
+                    if (overlay) overlay.classList.remove('active');
+                }
+
+                try {
+                    const html = await fetchPageHtml(url, true);
+                    if (!html) return;
+
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    const newContainer = doc.getElementById('pageContainer');
+                    if (!newContainer) {
+                        window.location.href = url;
+                        return;
+                    }
+
+                    document.title = doc.title || document.title;
+                    container.innerHTML = newContainer.innerHTML;
+                    runScriptsInElement(container);
+
+                    const newScripts = doc.getElementById('pjaxScripts');
+                    if (pjaxScripts && newScripts) {
+                        pjaxScripts.innerHTML = newScripts.innerHTML;
+                        runScriptsInElement(pjaxScripts);
+                    }
+
+                    if (pushState) {
+                        history.pushState({ pjaxUrl: url }, '', url);
+                    }
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                    if (typeof animateCounters === 'function') animateCounters();
+                    if (typeof injectCsrfTokens === 'function') injectCsrfTokens();
+                } catch (err) {
+                    window.location.href = url;
+                    return;
+                } finally {
+                    container.style.opacity = '1';
+                    finishLoadingBar();
+                }
+            }
+
             document.addEventListener('click', (e) => {
                 const link = e.target.closest('a[href]');
-                if (!link) return;
+                if (!link || e.defaultPrevented) return;
+                if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
                 const href = link.getAttribute('href');
-                if (href && !href.startsWith('#') && !href.startsWith('javascript:') && !link.target && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                    if (!href.includes('/delete') && !href.includes('/logout') && !href.includes('/export')) {
-                        startLoadingBar();
-                    }
+                if (isPjaxEligible(link, href)) {
+                    e.preventDefault();
+                    pjaxNavigate(href, true);
                 }
             });
 
-            // Predictive Link Pre-warming on hover/touch
-            const prefetched = new Set();
-            function prefetch(url) {
-                if (!url || prefetched.has(url) || url.startsWith('#') || url.includes('/delete') || url.includes('/logout') || url.includes('/export')) return;
-                prefetched.add(url);
-                const l = document.createElement('link');
-                l.rel = 'prefetch';
-                l.href = url;
-                document.head.appendChild(l);
-            }
+            window.addEventListener('popstate', () => {
+                pjaxNavigate(window.location.pathname + window.location.search, false);
+            });
 
+            // Hover / touch pre-warming into _pjaxCache
+            let _hoverTimer = null;
             document.addEventListener('mouseover', (e) => {
                 const link = e.target.closest('a[href^="/"]');
-                if (link) prefetch(link.getAttribute('href'));
+                if (!link) return;
+                const href = link.getAttribute('href');
+                if (isPjaxEligible(link, href)) {
+                    clearTimeout(_hoverTimer);
+                    _hoverTimer = setTimeout(() => { fetchPageHtml(href, true).catch(() => {}); }, 60);
+                }
             });
             document.addEventListener('touchstart', (e) => {
                 const link = e.target.closest('a[href^="/"]');
-                if (link) prefetch(link.getAttribute('href'));
+                if (!link) return;
+                const href = link.getAttribute('href');
+                if (isPjaxEligible(link, href)) {
+                    fetchPageHtml(href, true).catch(() => {});
+                }
             }, { passive: true });
 
             // Check for celebration query param
@@ -1696,8 +1827,22 @@
         }
     </script>
     {% endif %}
-    {% block scripts %}{% endblock %}
+    <div id="pjaxScripts">{% block scripts %}{% endblock %}</div>
     <script>
+        function injectCsrfTokens() {
+            const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+            if (!csrfToken) return;
+            document.querySelectorAll('form[method="POST"], form[method="post"]').forEach(f => {
+                if (!f.querySelector('input[name="csrf_token"]')) {
+                    const hid = document.createElement('input');
+                    hid.type = 'hidden';
+                    hid.name = 'csrf_token';
+                    hid.value = csrfToken;
+                    f.appendChild(hid);
+                }
+            });
+        }
         function attachSmartCategorizer(formId) {
             const form = document.getElementById(formId);
             if (!form) return;
@@ -1749,18 +1894,10 @@
             attachSmartCategorizer('mainAddExpenseForm');
 
             // Inject CSRF token into all POST forms & fetch requests
+            injectCsrfTokens();
             const csrfMeta = document.querySelector('meta[name="csrf-token"]');
             const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
             if (csrfToken) {
-                document.querySelectorAll('form[method="POST"], form[method="post"]').forEach(f => {
-                    if (!f.querySelector('input[name="csrf_token"]')) {
-                        const hid = document.createElement('input');
-                        hid.type = 'hidden';
-                        hid.name = 'csrf_token';
-                        hid.value = csrfToken;
-                        f.appendChild(hid);
-                    }
-                });
 
                 const prevFetch = window.fetch;
                 if (prevFetch) {

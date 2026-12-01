@@ -273,8 +273,10 @@ _DASHBOARD_CACHE = {}
 def invalidate_dashboard_cache(uid=None):
     if uid:
         _DASHBOARD_CACHE.pop(uid, None)
+        _ACCOUNTS_CACHE.pop(uid, None)
     else:
         _DASHBOARD_CACHE.clear()
+        _ACCOUNTS_CACHE.clear()
 
 def invalidate_user_cache(uid=None):
     if uid:
@@ -461,8 +463,29 @@ def get_current_user():
 
     return user
 
+_ACCOUNTS_CACHE = {}          # uid -> (accounts_list, expiry_ts)
+_SESSION_REVOKED_CACHE = {}   # session_token -> (is_revoked_bool, expiry_ts)
+
+
+def invalidate_accounts_cache(uid=None):
+    if uid is not None:
+        _ACCOUNTS_CACHE.pop(uid, None)
+    else:
+        _ACCOUNTS_CACHE.clear()
+
+
 @app.context_processor
 def inject_user_context():
+    if request.path.startswith('/static') or request.path.startswith('/api/'):
+        return {
+            'current_user': None,
+            'budget_is_set': True,
+            'google_client_id': GOOGLE_CLIENT_ID,
+            'unread_notifs_count': 0,
+            'user_accounts': [],
+            'csrf_token': session.get('csrf_token', '')
+        }
+
     user = get_current_user()
     budget_set = True if user else False
     unread_count = 0
@@ -480,12 +503,19 @@ def inject_user_context():
             except Exception:
                 unread_count = 0
 
-        try:
-            conn = get_db()
-            user_accounts = conn.execute("SELECT id, name, type, opening_balance, current_balance, color, icon, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (user['id'],)).fetchall()
-            conn.close()
-        except Exception:
-            user_accounts = []
+        uid = user['id']
+        now_ts = time.time()
+        cached_acc = _ACCOUNTS_CACHE.get(uid)
+        if cached_acc and cached_acc[1] > now_ts:
+            user_accounts = cached_acc[0]
+        else:
+            try:
+                conn = get_db()
+                user_accounts = [dict(r) for r in conn.execute("SELECT id, name, type, opening_balance, current_balance, color, icon, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()]
+                conn.close()
+                _ACCOUNTS_CACHE[uid] = (user_accounts, now_ts + 60)
+            except Exception:
+                user_accounts = []
 
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
@@ -531,21 +561,31 @@ def enforce_compulsory_budget():
                 flash("Security check failed (CSRF). Please refresh and try again.", "danger")
                 return redirect(request.referrer or url_for('login'))
 
-    # Verify session has not been revoked
+    # Verify session has not been revoked (cached 45s to avoid extra DB hit on every navigation)
     if 'user_id' in session and session.get('session_token'):
-        try:
-            conn = get_db()
-            srow = conn.execute(
-                "SELECT is_revoked FROM user_sessions WHERE session_token = ? AND user_id = ?",
-                (session['session_token'], session['user_id'])
-            ).fetchone()
-            conn.close()
-            if srow and srow['is_revoked'] == 1:
-                session.clear()
-                flash("Your session was revoked from another device. Please sign in again.", "warning")
-                return redirect(url_for('login'))
-        except Exception:
-            pass
+        stoken = session['session_token']
+        now_ts = time.time()
+        cached_rev = _SESSION_REVOKED_CACHE.get(stoken)
+        is_revoked = False
+        if cached_rev and cached_rev[1] > now_ts:
+            is_revoked = cached_rev[0]
+        else:
+            try:
+                conn = get_db()
+                srow = conn.execute(
+                    "SELECT is_revoked FROM user_sessions WHERE session_token = ? AND user_id = ?",
+                    (stoken, session['user_id'])
+                ).fetchone()
+                conn.close()
+                is_revoked = bool(srow and srow['is_revoked'] == 1)
+                _SESSION_REVOKED_CACHE[stoken] = (is_revoked, now_ts + 45)
+            except Exception:
+                is_revoked = False
+
+        if is_revoked:
+            session.clear()
+            flash("Your session was revoked from another device. Please sign in again.", "warning")
+            return redirect(url_for('login'))
 
     # Endpoints always permitted even when monthly budget is not configured
     exempt_endpoints = {
@@ -1350,6 +1390,7 @@ def revoke_session(sess_id):
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
     conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE id = ? AND user_id = ?", (sess_id, user['id']))
+    _SESSION_REVOKED_CACHE.clear()
     log_audit_event(conn, user['id'], 'SESSION_REVOKED', f'Revoked session #{sess_id}', ip_addr)
     conn.commit()
     conn.close()
@@ -1370,6 +1411,7 @@ def revoke_other_sessions():
         "UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND session_token != ?",
         (user['id'], curr_tok)
     )
+    _SESSION_REVOKED_CACHE.clear()
     log_audit_event(conn, user['id'], 'SESSION_REVOKED', 'Revoked all other active sessions', ip_addr)
     conn.commit()
     conn.close()
@@ -2482,19 +2524,34 @@ def analytics():
     )
 
     import calendar
-    chart_months, chart_income_data, chart_expense_data = [], [], []
+    month_prefixes = []
+    chart_months = []
     for i in range(5, -1, -1):
         y = today_dt.year
         m = today_dt.month - i
         while m <= 0:
             m += 12
             y -= 1
-        m_prefix = f"{y:04d}-{m:02d}"
+        month_prefixes.append(f"{y:04d}-{m:02d}")
         chart_months.append(calendar.month_abbr[m])
-        inc_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
-        exp_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
-        chart_income_data.append(round(float(inc_m), 2))
-        chart_expense_data.append(round(float(exp_m), 2))
+
+    min_m_prefix = month_prefixes[0]
+    inc_by_m = {
+        r['ym']: float(r['s'] or 0.0)
+        for r in conn.execute(
+            "SELECT SUBSTR(income_date, 1, 7) AS ym, COALESCE(SUM(amount), 0.0) AS s FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) >= ? GROUP BY ym",
+            (uid, min_m_prefix)
+        ).fetchall()
+    }
+    exp_by_m = {
+        r['ym']: float(r['s'] or 0.0)
+        for r in conn.execute(
+            "SELECT SUBSTR(expense_date, 1, 7) AS ym, COALESCE(SUM(amount), 0.0) AS s FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) >= ? GROUP BY ym",
+            (uid, min_m_prefix)
+        ).fetchall()
+    }
+    chart_income_data = [round(inc_by_m.get(mp, 0.0), 2) for mp in month_prefixes]
+    chart_expense_data = [round(exp_by_m.get(mp, 0.0), 2) for mp in month_prefixes]
 
     conn.close()
 
