@@ -16,6 +16,7 @@ import re
 import csv
 import json
 import time
+import base64
 from datetime import datetime, date, timedelta
 from functools import wraps
 from flask import (
@@ -38,6 +39,7 @@ from split_service import (
     compute_member_balances,
     simplify_debts_min_transactions,
 )
+from receipt_service import validate_receipt_file, extract_receipt_fields
 
 # Load environment variables from .env file
 load_dotenv()
@@ -1438,24 +1440,40 @@ def expenses():
 
     search_query = request.args.get('search', '').strip()
     category_filter = request.args.get('category', '').strip()
+    account_filter = request.args.get('account', '').strip()
     period_filter = request.args.get('period', 'This Month').strip()
     page = int(request.args.get('page', 1))
     per_page = 10
 
-    sql = "SELECT * FROM expenses WHERE user_id = ?"
+    sql = """
+        SELECT e.*,
+               a.name AS account_name, a.icon AS account_icon, a.color AS account_color,
+               r.mime_type AS receipt_mime, r.filename AS receipt_filename
+        FROM expenses e
+        LEFT JOIN accounts a ON e.account_id = a.id
+        LEFT JOIN receipts r ON e.receipt_id = r.id
+        WHERE e.user_id = ?
+    """
     params = [uid]
 
     if search_query:
-        sql += " AND (title LIKE ? OR category LIKE ? OR notes LIKE ?)"
+        sql += " AND (e.title LIKE ? OR e.category LIKE ? OR e.notes LIKE ?)"
         wild = f"%{search_query}%"
         params.extend([wild, wild, wild])
 
     if category_filter and category_filter != 'All':
-        sql += " AND category = ?"
+        sql += " AND e.category = ?"
         params.append(category_filter)
 
+    if account_filter and account_filter != 'All':
+        try:
+            sql += " AND e.account_id = ?"
+            params.append(int(account_filter))
+        except ValueError:
+            pass
+
     # Order
-    sql += " ORDER BY expense_date DESC, id DESC"
+    sql += " ORDER BY e.expense_date DESC, e.id DESC"
 
     all_rows = conn.execute(sql, params).fetchall()
     total_count = len(all_rows)
@@ -1521,10 +1539,20 @@ def add_expense():
             def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (user['id'],)).fetchone()
         account_id = def_acc['id'] if def_acc else None
 
+    receipt_id = None
+    rec_raw = request.form.get('receipt_id', '').strip()
+    if rec_raw:
+        try:
+            rec_row = conn.execute("SELECT id FROM receipts WHERE id = ? AND user_id = ?", (int(rec_raw), user['id'])).fetchone()
+            if rec_row:
+                receipt_id = rec_row['id']
+        except (ValueError, TypeError):
+            receipt_id = None
+
     cur = conn.execute("""
-        INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (user['id'], title, amount, category, payment_method, date_val, notes, account_id))
+        INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id, receipt_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (user['id'], title, amount, category, payment_method, date_val, notes, account_id, receipt_id))
 
     predicted_category = request.form.get('predicted_category', '').strip()
     if predicted_category and predicted_category != category:
@@ -4675,6 +4703,88 @@ def delete_split_group(group_id):
     finally:
         conn.close()
     return redirect(url_for('splits'))
+
+
+# ==========================================
+# MODULE 7: RECEIPT SCANNING & VIEWER
+# ==========================================
+
+@app.route('/api/receipts/scan', methods=['POST'])
+@login_required
+def api_scan_receipt():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+
+    file = request.files.get('receipt_file')
+    if not file or not file.filename:
+        return jsonify({"error": "No receipt file uploaded."}), 400
+
+    raw_bytes = file.read()
+    valid, mime_type, err_msg = validate_receipt_file(file.filename, raw_bytes)
+    if not valid:
+        return jsonify({"error": err_msg}), 400
+
+    extracted, warning_note = extract_receipt_fields(raw_bytes, mime_type, file.filename)
+
+    conn = get_db()
+    try:
+        b64_str = base64.b64encode(raw_bytes).decode('ascii')
+        cur = conn.execute(
+            """
+            INSERT INTO receipts (user_id, filename, mime_type, file_size, file_b64)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (uid, file.filename[:120], mime_type, len(raw_bytes), b64_str)
+        )
+        receipt_id = cur.lastrowid
+        conn.commit()
+
+        cat_engine = get_categorizer_for_user(conn, uid)
+        cat_pred = cat_engine.predict(extracted.get('merchant') or file.filename)
+    finally:
+        conn.close()
+
+    return jsonify({
+        "receipt_id": receipt_id,
+        "filename": file.filename,
+        "mime_type": mime_type,
+        "merchant": extracted.get("merchant") or "",
+        "amount": extracted.get("amount") or 0.0,
+        "date": extracted.get("date") or date.today().strftime("%Y-%m-%d"),
+        "payment_method": extracted.get("payment_method") or cat_pred.get("payment_method") or "UPI",
+        "category": cat_pred.get("category") or "Others",
+        "confidence_pct": cat_pred.get("confidence_pct") or 50,
+        "warning": warning_note
+    })
+
+
+@app.route('/receipts/<int:receipt_id>')
+@login_required
+def view_receipt(receipt_id):
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+
+    conn = get_db()
+    row = conn.execute(
+        "SELECT filename, mime_type, file_b64 FROM receipts WHERE id = ? AND user_id = ?",
+        (receipt_id, uid)
+    ).fetchone()
+    conn.close()
+
+    if not row:
+        return "Receipt not found", 404
+
+    raw_bytes = base64.b64decode(row['file_b64'])
+    return Response(
+        raw_bytes,
+        mimetype=row['mime_type'],
+        headers={"Content-Disposition": f'inline; filename="{row["filename"]}"'}
+    )
 
 
 @app.errorhandler(500)

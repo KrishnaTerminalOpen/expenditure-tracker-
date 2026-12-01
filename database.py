@@ -549,7 +549,7 @@ def init_db(force=False):
     )
     """)
 
-    # Ensure account_id exists on expenses table
+    # Ensure account_id and receipt_id exist on expenses table
     cursor.execute("PRAGMA table_info(expenses)")
     exp_columns = [col[1] for col in cursor.fetchall()]
     if 'account_id' not in exp_columns:
@@ -558,6 +558,27 @@ def init_db(force=False):
             conn.commit()
         except Exception as e:
             print(f"Migration note (expenses.account_id): {e}")
+
+    if 'receipt_id' not in exp_columns:
+        try:
+            cursor.execute("ALTER TABLE expenses ADD COLUMN receipt_id INTEGER")
+            conn.commit()
+        except Exception as e:
+            print(f"Migration note (expenses.receipt_id): {e}")
+
+    # Module 7: Receipt Scanning Storage
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        file_b64 TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
 
     # Seed default account for every user and link existing unassigned expenses
     try:

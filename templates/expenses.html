@@ -149,6 +149,11 @@
                         <span class="amount-text">₹ {{ "{:,.0f}".format(exp.amount) }}</span>
                     </td>
                     <td style="text-align: center; white-space: nowrap;">
+                        {% if exp.receipt_id %}
+                        <button type="button" onclick="openReceiptViewer('{{ exp.receipt_id }}', '{{ (exp.receipt_mime or '')|escape }}', '{{ (exp.receipt_filename or 'Receipt')|escape }}')" style="background: none; border: none; color: #38bdf8; cursor: pointer; padding: 6px; font-size: 0.85rem;" title="View Attached Receipt">
+                            <i class="fa-solid fa-file-invoice"></i>
+                        </button>
+                        {% endif %}
                         <button onclick="openEditModal('{{ exp.id }}', '{{ exp.title|escape }}', '{{ exp.amount }}', '{{ exp.category|escape }}', '{{ exp.payment_method|escape }}', '{{ (exp.notes or '')|escape }}', '{{ exp.account_id or '' }}')" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 6px; font-size: 0.85rem;" title="Edit">
                             <i class="fa-solid fa-pen"></i>
                         </button>
@@ -201,6 +206,22 @@
         </div>
         <form action="{{ url_for('add_expense') }}" method="POST" id="mainAddExpenseForm" onsubmit="return handleInstantExpenseSubmit(this, 'addExpenseMainModal', event);">
             <input type="hidden" name="predicted_category" value="">
+            <input type="hidden" name="receipt_id" id="main_receipt_id" value="">
+
+            <!-- Module 7: Receipt Scan Upload & Editable Preview -->
+            <div style="padding: 12px 14px; border-radius: 12px; background: rgba(56, 189, 248, 0.07); border: 1px dashed rgba(56, 189, 248, 0.35); margin-bottom: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <div style="font-size: 0.8rem; font-weight: 700; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+                        <i class="fa-solid fa-camera"></i> Scan Receipt (Photo or PDF, max 5 MB)
+                    </div>
+                    <label for="receiptScanInput" class="btn-outline" style="font-size: 0.75rem; padding: 5px 11px; cursor: pointer; margin: 0;">
+                        <i class="fa-solid fa-upload"></i> Choose Receipt
+                    </label>
+                    <input type="file" id="receiptScanInput" accept=".jpg,.jpeg,.png,.webp,.pdf" style="display: none;" onchange="handleReceiptScanUpload(this)">
+                </div>
+                <div id="receiptScanStatus" style="display: none; margin-top: 8px; font-size: 0.76rem; color: var(--text-muted);"></div>
+            </div>
+
             <div class="form-group">
                 <label>Description / Merchant</label>
                 <input type="text" name="title" required class="form-input" placeholder="e.g. Lunch at Cafe, Mobile Recharge">
@@ -312,6 +333,27 @@
     </div>
 </div>
 
+<!-- Modal: Receipt Viewer -->
+<div class="modal-overlay" id="receiptViewerModal">
+    <div class="modal-content" style="max-width: 620px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+            <h3 style="font-size: 1.1rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-file-invoice" style="color: #38bdf8;"></i>
+                <span id="receiptViewerTitle">Receipt</span>
+            </h3>
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <a id="receiptDownloadLink" href="#" target="_blank" class="btn-outline" style="font-size: 0.76rem; padding: 5px 10px; text-decoration: none;">
+                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open
+                </a>
+                <button type="button" onclick="closeModal('receiptViewerModal')" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1.1rem;">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        </div>
+        <div id="receiptViewerBody" style="background: rgba(0,0,0,0.25); border-radius: 12px; padding: 12px; text-align: center;"></div>
+    </div>
+</div>
+
 <!-- Note: Smart CSV Bank Statement Import modal is now globally available via base.html -->
 {% if not budget_is_set and not current_user %}
 <!-- ======================================================== -->
@@ -384,6 +426,100 @@
             if (accSelect) accSelect.value = accountId;
         }
         openModal('editExpenseModal');
+    }
+
+    async function handleReceiptScanUpload(input) {
+        const file = input.files && input.files[0];
+        const statusEl = document.getElementById('receiptScanStatus');
+        if (!file || !statusEl) return;
+
+        const maxBytes = 5 * 1024 * 1024;
+        const allowedExt = /\.(jpg|jpeg|png|webp|pdf)$/i;
+        if (!allowedExt.test(file.name)) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'Invalid file type. Only JPG, PNG, WEBP, or PDF allowed.';
+            input.value = '';
+            return;
+        }
+        if (file.size > maxBytes) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'File exceeds 5 MB limit.';
+            input.value = '';
+            return;
+        }
+
+        statusEl.style.display = 'block';
+        statusEl.style.color = '#38bdf8';
+        statusEl.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Scanning receipt &amp; extracting fields...';
+
+        const fd = new FormData();
+        fd.append('receipt_file', file);
+
+        try {
+            const res = await fetch('/api/receipts/scan', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (!res.ok) {
+                statusEl.style.color = '#f87171';
+                statusEl.textContent = data.error || 'Failed to scan receipt.';
+                return;
+            }
+
+            const form = document.getElementById('mainAddExpenseForm');
+            if (form) {
+                document.getElementById('main_receipt_id').value = data.receipt_id || '';
+                const titleInp = form.querySelector('input[name="title"]');
+                const amtInp = form.querySelector('input[name="amount"]');
+                const dateInp = form.querySelector('input[name="expense_date"]');
+                const catSel = form.querySelector('select[name="category"]');
+                const pmSel = form.querySelector('select[name="payment_method"]');
+                const predInp = form.querySelector('input[name="predicted_category"]');
+                const badge = form.querySelector('.ai-cat-badge');
+
+                if (titleInp && data.merchant) titleInp.value = data.merchant;
+                if (amtInp && data.amount > 0) amtInp.value = data.amount;
+                if (dateInp && data.date) dateInp.value = data.date + 'T12:00';
+                if (catSel && data.category) {
+                    const hasOpt = Array.from(catSel.options).some(o => o.value === data.category);
+                    if (hasOpt) catSel.value = data.category;
+                }
+                if (pmSel && data.payment_method) {
+                    const hasPm = Array.from(pmSel.options).some(o => o.value === data.payment_method);
+                    if (hasPm) pmSel.value = data.payment_method;
+                }
+                if (predInp) predInp.value = data.category || '';
+                if (badge && data.category) {
+                    badge.textContent = `AI: ${data.category} (${data.confidence_pct}%)`;
+                    badge.style.display = 'inline';
+                }
+            }
+
+            statusEl.style.color = data.warning ? '#fbbf24' : '#34d399';
+            statusEl.innerHTML = data.warning
+                ? `<i class="fa-solid fa-circle-info"></i> ${data.warning} — Edit preview fields below and click Save.`
+                : `<i class="fa-solid fa-circle-check"></i> Receipt attached (${data.filename}). Review extracted fields below and click Save.`;
+        } catch (err) {
+            statusEl.style.color = '#f87171';
+            statusEl.textContent = 'Network error while scanning receipt.';
+        }
+    }
+
+    function openReceiptViewer(receiptId, mimeType, filename) {
+        const titleEl = document.getElementById('receiptViewerTitle');
+        const bodyEl = document.getElementById('receiptViewerBody');
+        const dlEl = document.getElementById('receiptDownloadLink');
+        const url = '/receipts/' + receiptId;
+        if (titleEl) titleEl.textContent = filename || 'Attached Receipt';
+        if (dlEl) dlEl.href = url;
+        if (bodyEl) {
+            if (mimeType && mimeType.includes('pdf')) {
+                bodyEl.innerHTML = `<iframe src="${url}" style="width:100%; height:440px; border:none; border-radius:10px; background:#fff;"></iframe>`;
+            } else {
+                bodyEl.innerHTML = `<img src="${url}" alt="Receipt" style="max-width:100%; max-height:440px; border-radius:10px; display:block; margin:0 auto;">`;
+            }
+        }
+        openModal('receiptViewerModal');
     }
 
     function openCompulsoryBudgetModal() {
