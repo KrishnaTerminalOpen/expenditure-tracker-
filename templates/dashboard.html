@@ -3,198 +3,427 @@
 {% block title %}Dashboard - SpendWise{% endblock %}
 
 {% block content %}
-<!-- 1. Header Row: Greeting + Today's Date (left) & Single Primary Button (right) -->
-<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+<!-- 1. Header: "{Morning/Afternoon/Evening} Overview" pill, date, live clock, gradient Welcome back, Export PDF & Add Expense (N) -->
+<div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; gap: 16px;">
     <div>
-        <h1 style="font-size: 1.65rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
-            Welcome back, {{ user.name.split(' ')[0] if (user and user.name) else 'there' }}
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+            <span class="live-sync-pill" style="padding: 3px 10px; font-size: 0.7rem;">
+                <span class="pulse-dot-green" style="width: 6px; height: 6px;"></span>
+                <span id="greetingTime">Afternoon Overview</span>
+            </span>
+            <div style="font-size: 0.78rem; color: var(--text-dim); display: inline-flex; align-items: center; gap: 8px;">
+                <span style="display: inline-flex; align-items: center; gap: 5px;">
+                    <i class="fa-regular fa-calendar-days"></i>
+                    <span id="dashLiveDate"></span>
+                </span>
+                <span style="opacity: 0.35; font-size: 0.7rem;">•</span>
+                <span style="display: inline-flex; align-items: center; gap: 5px; color: var(--text-main); font-weight: 600;">
+                    <i class="fa-regular fa-clock" style="color: var(--accent-orange); font-size: 0.78rem;"></i>
+                    <span id="dashLiveTime" style="font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: 0.02em;"></span>
+                </span>
+            </div>
+            <script>
+                (function() {
+                    try {
+                        var n = new Date();
+                        var hr = n.getHours();
+                        var g = document.getElementById('greetingTime');
+                        if (g) g.textContent = (hr < 12 ? 'Morning' : (hr < 17 ? 'Afternoon' : 'Evening')) + ' Overview';
+                        var d = document.getElementById('dashLiveDate');
+                        if (d) d.textContent = n.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+                        var t = document.getElementById('dashLiveTime');
+                        if (t) t.textContent = n.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+                    } catch(e) {}
+                })();
+            </script>
+        </div>
+        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
+            Welcome back, <span style="background: linear-gradient(135deg, #ffffff 30%, #f97316 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">{{ (user.name.split(' ')[0] if (user and user.name) else 'Krishna') }}</span> 👋
         </h1>
-        <p id="dashTodayDate" style="color: var(--text-dim); font-size: 0.82rem; margin-top: 4px;"></p>
+        <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
+            Real-time capital balance, category burn pacing, and intelligent financial insights.
+        </p>
     </div>
-    <div>
-        <button type="button" class="btn-primary" onclick="openModal('quickAddExpenseModal')" style="padding: 10px 18px; font-weight: 700;">
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        {% if txn_count > 0 %}
+        <a href="{{ url_for('export_pdf') }}" class="btn-outline" style="font-size: 0.82rem; padding: 9px 15px;" title="Export Comprehensive PDF Audit Report">
+            <i class="fa-solid fa-file-pdf" style="color: #ef4444;"></i> Export PDF
+        </a>
+        <button class="btn-primary" onclick="openModal('quickAddExpenseModal')">
+            <i class="fa-solid fa-plus"></i> Add Expense (N)
+        </button>
+        {% else %}
+        <button class="btn-primary" onclick="openModal('importCsvModal')">
+            <i class="fa-solid fa-cloud-arrow-up"></i> Import Statement CSV
+        </button>
+        <button class="btn-outline" onclick="openModal('quickAddExpenseModal')">
             <i class="fa-solid fa-plus"></i> Add Expense
         </button>
+        {% endif %}
     </div>
 </div>
 
 {% if txn_count > 0 %}
-<!-- 2. Three Minimal Neutral Summary Cards -->
-<div class="dash-3cards" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-bottom: 20px;">
-    <!-- Card 1: Spent this month -->
-    <div class="card" style="padding: 18px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-        <div style="font-size: 0.78rem; color: var(--text-dim); font-weight: 600; margin-bottom: 8px;">Spent this month</div>
-        <div style="font-size: 1.7rem; font-weight: 800; color: var(--text-main); letter-spacing: -0.02em;">
-            ₹ <span id="dashTotalExpenses" class="count-up" data-target="{{ total_expenses }}">{{ "{:,.0f}".format(total_expenses) }}</span>
+<!-- 2. Row of 4 Original Stat Cards (Colored Gradient Border + Icon Chip) -->
+<div class="kpi-grid">
+    <!-- Card 1: Total Expenses (Orange) -->
+    <div class="kpi-card kpi-orange">
+        <div class="kpi-header">
+            <span class="kpi-title">Total Expenses</span>
+            <div class="kpi-icon icon-orange">
+                <i class="fa-solid fa-wallet"></i>
+            </div>
         </div>
-        <div id="dashTxnCount" data-count="{{ txn_count }}" style="font-size: 0.78rem; color: var(--text-dim); margin-top: 8px;">
-            {{ txn_count }} transaction{{ 's' if txn_count != 1 else '' }}
+        <div class="kpi-value">
+            ₹ <span id="dashTotalExpenses" class="count-up" data-target="{{ total_expenses }}">0</span>
+        </div>
+        <div class="kpi-sub negative">
+            <i class="fa-solid fa-arrow-trend-up"></i>
+            <span id="dashTxnCount" data-count="{{ txn_count }}">{{ txn_count }} recorded entries</span>
         </div>
     </div>
 
-    <!-- Card 2: Budget left -->
-    <div class="card" style="padding: 18px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <span style="font-size: 0.78rem; color: var(--text-dim); font-weight: 600;">Budget left</span>
-            {% if monthly_budget > 0 %}
-            <span style="font-size: 0.74rem; color: var(--text-muted); font-weight: 600;">{{ budget_used_pct }}% used</span>
-            {% endif %}
+    <!-- Card 2: Today's Expenses (Blue) -->
+    <div class="kpi-card kpi-blue">
+        <div class="kpi-header">
+            <span class="kpi-title">Today's Expenses</span>
+            <div class="kpi-icon icon-blue">
+                <i class="fa-regular fa-calendar-check"></i>
+            </div>
+        </div>
+        <div class="kpi-value">
+            ₹ <span id="dashTodaysExpenses" class="count-up" data-target="{{ todays_expenses }}">0</span>
+        </div>
+        <div class="kpi-sub positive">
+            <i class="fa-solid fa-clock"></i>
+            <span>Today's active spending</span>
+        </div>
+    </div>
+
+    <!-- Card 3: Remaining Budget (Emerald Green) -->
+    <div class="kpi-card kpi-emerald">
+        <div class="kpi-header">
+            <span class="kpi-title">Remaining Budget</span>
+            <div class="kpi-icon icon-emerald">
+                <i class="fa-solid fa-shield-halved"></i>
+            </div>
         </div>
         {% if monthly_budget > 0 %}
-        <div style="font-size: 1.7rem; font-weight: 800; color: var(--text-main); letter-spacing: -0.02em;">
-            ₹ <span id="dashRemainingBudget" class="count-up" data-target="{{ remaining_budget }}">{{ "{:,.0f}".format(remaining_budget) }}</span>
+        <div class="kpi-value">
+            ₹ <span id="dashRemainingBudget" class="count-up" data-target="{{ remaining_budget }}">0</span>
         </div>
-        <div style="width: 100%; height: 5px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; margin-top: 12px;">
-            <div style="height: 100%; width: {{ [budget_used_pct, 100]|min }}%; background: var(--accent-orange); border-radius: 99px;"></div>
+        <div id="dashBudgetUsedSub" class="kpi-sub" style="color: #6ee7b7;" data-monthly-budget="{{ monthly_budget }}">
+            <span>{{ ((total_expenses / monthly_budget) * 100)|round|int }}% of ₹{{ "{:,.0f}".format(monthly_budget) }} used</span>
         </div>
         {% else %}
-        <div style="font-size: 1.35rem; font-weight: 700; color: var(--text-dim); margin-top: 4px;">Not set</div>
-        <a href="{{ url_for('budget') }}" style="display: inline-block; font-size: 0.78rem; color: var(--accent-orange); text-decoration: none; margin-top: 10px; font-weight: 600;">
-            Set monthly budget &rarr;
-        </a>
+        <div class="kpi-value" style="font-size: 1.35rem; color: var(--text-dim); font-weight: 700;">Not Set</div>
+        <div class="kpi-sub" style="color: var(--accent-orange);">
+            <a href="{{ url_for('budget') }}" style="color: inherit; text-decoration: none; font-weight: 600; display: flex; align-items: center; gap: 4px;">
+                <i class="fa-solid fa-plus"></i> Set Monthly Target
+            </a>
+        </div>
         {% endif %}
     </div>
 
-    <!-- Card 3: Spent today -->
-    <div class="card" style="padding: 18px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-        <div style="font-size: 0.78rem; color: var(--text-dim); font-weight: 600; margin-bottom: 8px;">Spent today</div>
-        <div style="font-size: 1.7rem; font-weight: 800; color: var(--text-main); letter-spacing: -0.02em;">
-            ₹ <span id="dashTodaysExpenses" class="count-up" data-target="{{ todays_expenses }}">{{ "{:,.0f}".format(todays_expenses) }}</span>
+    <!-- Card 4: Highest Category (Purple / Copper) -->
+    <div class="kpi-card kpi-copper">
+        <div class="kpi-header">
+            <span class="kpi-title">Highest Category</span>
+            <div class="kpi-icon icon-copper">
+                <i class="fa-solid fa-utensils"></i>
+            </div>
         </div>
-        <div style="font-size: 0.78rem; color: var(--text-dim); margin-top: 8px;">Today's activity</div>
+        <div id="dashHighestCategory" class="kpi-value" style="font-size: 1.35rem;">{{ highest_category }}</div>
+        <div class="kpi-sub" style="color: #fdba74;">
+            <span>₹ <span id="dashHighestCategoryAmt" class="count-up" data-target="{{ highest_category_amount }}">0</span> ({{ ((highest_category_amount / (total_expenses if total_expenses > 0 else 1)) * 100)|round|int }}%)</span>
+        </div>
     </div>
 </div>
 
-<!-- 3. Two-Column Row: Spending This Month Chart (Left) & Latest 5 Transactions (Right) -->
-<div class="dash-2col" style="display: grid; grid-template-columns: 1.65fr 1fr; gap: 18px; margin-bottom: 18px;">
-    <!-- Left: ONE Chart -->
-    <div class="card" style="padding: 18px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
-            <h2 style="font-size: 0.98rem; font-weight: 700;">Spending this month</h2>
-            <div style="display: inline-flex; background: rgba(255,255,255,0.05); border-radius: 8px; padding: 2px;">
-                <button type="button" id="btnToggleDaily" onclick="switchSpendingChart('daily')" style="border: none; border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 600; cursor: pointer; background: rgba(249,115,22,0.2); color: #fb923c;">Daily</button>
-                <button type="button" id="btnToggleWeekly" onclick="switchSpendingChart('weekly')" style="border: none; border-radius: 6px; padding: 4px 10px; font-size: 0.74rem; font-weight: 600; cursor: pointer; background: transparent; color: var(--text-dim);">Weekly</button>
+<!-- 3. Row of 3 Compact Cards (Original Styling, Reduced Height) -->
+<div class="dash-3compact-grid" style="display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 18px; margin-bottom: 22px;">
+    <!-- AI Month-End Forecast -->
+    <div class="card" style="padding: 16px 20px; border-left: 4px solid {{ '#10b981' if projected_surplus >= 0 else '#ef4444' }}; display: flex; flex-direction: column; justify-content: space-between;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+            <div>
+                <span style="font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">AI Month-End Forecast</span>
+                <div style="font-size: 1.3rem; font-weight: 800; color: var(--text-main); margin-top: 2px;">
+                    ₹ {{ "{:,.0f}".format(projected_month_end) }} <span style="font-size: 0.74rem; color: var(--text-muted); font-weight: 500;">Projected</span>
+                </div>
             </div>
+            <span style="font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; background: {{ 'rgba(16, 185, 129, 0.15)' if projected_surplus >= 0 else 'rgba(239, 68, 68, 0.15)' }}; color: {{ '#34d399' if projected_surplus >= 0 else '#f87171' }}; border: 1px solid currentColor; white-space: nowrap;">
+                {{ 'On Pace' if projected_surplus >= 0 else 'Budget Overrun Risk' }}
+            </span>
         </div>
-        <div style="height: 225px; position: relative;">
-            <canvas id="spendingMonthChart"></canvas>
+        {% if exceed_warning %}
+        <div style="font-size: 0.74rem; color: #fca5a5; margin-top: 8px; display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-triangle-exclamation" style="color: #ef4444;"></i>
+            <span>{{ exceed_warning }}</span>
+        </div>
+        {% else %}
+        <div style="font-size: 0.74rem; color: var(--text-dim); margin-top: 8px;">
+            Velocity: <strong style="color: var(--text-main);">₹{{ "{:,.0f}".format(daily_velocity) }}</strong>/day • {{ days_remaining }}d left
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Recurring Fixed Outflow -->
+    <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+            <div>
+                <span style="font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">Recurring Fixed Outflow</span>
+                <div style="font-size: 1.3rem; font-weight: 800; color: var(--text-main); margin-top: 2px;">
+                    ₹ {{ "{:,.0f}".format(mrc_total) }} <span style="font-size: 0.74rem; color: var(--text-muted); font-weight: 500;">/ mo</span>
+                </div>
+            </div>
+            <a href="{{ url_for('subscriptions') }}" class="btn-outline" style="padding: 4px 10px; font-size: 0.7rem;">
+                <i class="fa-solid fa-arrows-rotate"></i> {{ active_subs_count }} Active
+            </a>
+        </div>
+        <div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+            {% if next_due_sub and next_due_sub.due_status == 'overdue' %}
+            <span style="color: #ef4444; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;">
+                <i class="fa-solid fa-triangle-exclamation"></i> {{ next_due_sub.name }} overdue {{ next_due_sub.days_until|abs }}d
+            </span>
+            {% elif next_due_sub and next_due_sub.due_status == 'due_today' %}
+            <span style="color: #f97316; font-weight: 600;">{{ next_due_sub.name }} due today</span>
+            {% else %}
+            <span style="color: var(--text-dim);">{{ 'All bills up to date' if active_subs_count > 0 else 'No Bills Due' }}</span>
+            {% endif %}
+            <a href="{{ url_for('subscriptions') }}" style="color: var(--accent-orange); font-weight: 600; white-space: nowrap;">View Bills &rarr;</a>
         </div>
     </div>
 
-    <!-- Right: Latest 5 Recent Transactions -->
-    <div class="card" style="padding: 18px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none; display: flex; flex-direction: column;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-            <h2 style="font-size: 0.98rem; font-weight: 700;">Recent transactions</h2>
-            <a href="{{ url_for('expenses') }}" style="font-size: 0.78rem; color: var(--accent-orange); text-decoration: none; font-weight: 600;">View all</a>
+    <!-- Financial Goal Progress -->
+    <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+            <div>
+                <span style="font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">Financial Goal Progress</span>
+                <div style="font-size: 1.3rem; font-weight: 800; color: #34d399; margin-top: 2px;">
+                    {{ goals_progress_pct }}% <span style="font-size: 0.74rem; color: var(--text-muted); font-weight: 500;">Funded</span>
+                </div>
+            </div>
+            <a href="{{ url_for('savings_goals') }}" class="btn-outline" style="padding: 4px 10px; font-size: 0.7rem;">
+                <i class="fa-solid fa-bullseye"></i> Goals
+            </a>
         </div>
-        <div id="dashRecentTxnsList" style="display: flex; flex-direction: column; gap: 6px; flex: 1;">
+        <div>
+            <div class="dash-progress-track" style="width: 100%; height: 6px; border-radius: 10px; overflow: hidden; margin-top: 8px;">
+                <div style="height: 100%; width: {{ [goals_progress_pct, 100]|min }}%; background: linear-gradient(90deg, #10b981 0%, #34d399 100%);"></div>
+            </div>
+            <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 5px; display: flex; justify-content: space-between;">
+                <span>₹{{ "{:,.0f}".format(total_goals_saved) }} Saved</span>
+                <span>₹{{ "{:,.0f}".format(total_goals_target) }} Target</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 4. Row of 2 Charts (Original Styling) -->
+<div class="dash-2charts-grid" style="display: grid; grid-template-columns: 1.75fr 1.25fr; gap: 20px; margin-bottom: 22px;">
+    <!-- Monthly Expenses Overview (Gradient Area Chart) -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <div>
+                <h3 style="font-size: 1rem; font-weight: 700;">Monthly Expenses Overview</h3>
+                <span style="font-size: 0.75rem; color: var(--text-dim);">Spending timeline &amp; volume</span>
+            </div>
+            <a href="{{ url_for('analytics') }}" class="btn-outline" style="font-size: 0.75rem; padding: 4px 10px;">
+                Detailed Analytics <i class="fa-solid fa-arrow-right" style="margin-left: 4px;"></i>
+            </a>
+        </div>
+        <div style="height: 225px; position: relative;">
+            {% if trend_labels and trend_labels|length > 0 %}
+            <canvas id="monthlyTrendChart"></canvas>
+            {% else %}
+            <div style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-dim); gap: 10px;">
+                <i class="fa-solid fa-chart-line" style="font-size: 2rem; opacity: 0.3;"></i>
+                <span style="font-size: 0.85rem;">No spending trend points available yet</span>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Expenses by Category (Donut + Legend) -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <h3 style="font-size: 1rem; font-weight: 700;">Expenses by Category</h3>
+            <span style="font-size: 0.75rem; color: var(--text-dim);">Live Distribution</span>
+        </div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+            <div style="width: 150px; height: 150px; position: relative;">
+                <canvas id="categoryDonutChart"></canvas>
+                <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: none;">
+                    <span style="font-size: 0.7rem; color: var(--text-dim); display: block;">Total</span>
+                    <strong style="font-size: 0.85rem; color: var(--text-main);">₹{{ "{:,.0f}".format(total_expenses) }}</strong>
+                </div>
+            </div>
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 8px; font-size: 0.78rem;">
+                {% for cat in cat_breakdown[:6] %}
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <span style="display: flex; align-items: center; gap: 6px;">
+                        <span class="badge-dot-cat {{ cat.category|cat_class }}"></span>
+                        {{ cat.category }}
+                    </span>
+                    <strong style="color: var(--text-main);">
+                        {{ ((cat.total / (total_expenses if total_expenses > 0 else 1)) * 100)|round|int }}%
+                    </strong>
+                </div>
+                {% else %}
+                <div style="color: var(--text-dim); font-size: 0.78rem; text-align: center; padding: 20px 0;">No category data yet</div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 5. Row of 2 Lists (Original Styling): Recent Transactions (5) & Spending Insights (max 2) -->
+<div class="dash-2lists-grid" style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px;">
+    <!-- Recent Transactions (latest 5) -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <h3 style="font-size: 0.95rem; font-weight: 700;">Recent Transactions</h3>
+            <a href="{{ url_for('expenses') }}" style="font-size: 0.75rem; color: var(--accent-orange); font-weight: 600;">View All</a>
+        </div>
+        <div id="dashRecentTxnsList" style="display: flex; flex-direction: column; gap: 10px;">
             {% for t in recent_txns[:5] %}
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 4px; border-bottom: 1px solid rgba(255,255,255,0.05);">
+            <div style="display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; border-bottom: 1px solid var(--border-color);">
                 <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-                    <span class="badge-dot-cat {{ t.category|cat_class }}" style="flex-shrink: 0;"></span>
+                    <div style="width: 32px; height: 32px; border-radius: 8px; background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; font-size: 0.85rem; color: var(--accent-orange); flex-shrink: 0;">
+                        <i class="fa-solid fa-receipt"></i>
+                    </div>
                     <div style="min-width: 0;">
-                        <div style="font-size: 0.85rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ t.title }}</div>
-                        <div style="font-size: 0.72rem; color: var(--text-dim);">{{ t.expense_date[:10] }}</div>
+                        <div style="font-size: 0.82rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ t.title }}</div>
+                        <div style="font-size: 0.7rem; color: var(--text-dim);">
+                            <span class="badge-dot-cat {{ t.category|cat_class }}" style="width: 6px; height: 6px;"></span> {{ t.category }} • {{ t.payment_method }}
+                        </div>
                     </div>
                 </div>
-                <div style="font-size: 0.88rem; font-weight: 700; color: var(--text-main); white-space: nowrap; margin-left: 10px;">
-                    ₹ {{ "{:,.0f}".format(t.amount) }}
+                <div style="text-align: right; margin-left: 10px; white-space: nowrap;">
+                    <div style="font-size: 0.85rem; font-weight: 700; color: #ef4444;">-₹{{ "{:,.0f}".format(t.amount) }}</div>
+                    <div style="font-size: 0.68rem; color: var(--text-dim);">{{ t.expense_date[:10] }}</div>
                 </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Spending Insights (max 2 prioritized alerts) -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <h3 style="font-size: 0.95rem; font-weight: 700;">Spending Insights</h3>
+            <a href="{{ url_for('insights') }}" style="font-size: 0.75rem; color: var(--accent-orange); font-weight: 600;">View All</a>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+            {% for item in heads_up_items[:2] %}
+            <a href="{{ item.url }}" style="text-decoration: none; padding: 12px 14px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); display: flex; align-items: flex-start; gap: 10px;">
+                <i class="{{ item.icon }}" style="color: {{ item.color }}; margin-top: 3px; flex-shrink: 0;"></i>
+                <div style="flex: 1; min-width: 0;">
+                    <div style="font-size: 0.82rem; color: var(--text-main); line-height: 1.4;">{{ item.text }}</div>
+                    <span style="font-size: 0.72rem; color: var(--accent-orange); font-weight: 600;">{{ item.link_text }} &rarr;</span>
+                </div>
+            </a>
+            {% else %}
+            <div style="text-align: center; padding: 28px 12px; color: var(--text-dim); font-size: 0.84rem;">
+                <i class="fa-solid fa-circle-check" style="font-size: 1.6rem; color: #10b981; margin-bottom: 8px; display: block;"></i>
+                You're on track! No urgent alerts right now.
             </div>
             {% endfor %}
         </div>
     </div>
 </div>
 
-<!-- 4. Single Full-Width "Heads up" Card (max 2 prioritized items, or "You're on track") -->
-<div class="card" style="padding: 14px 20px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-    {% if heads_up_items and heads_up_items|length > 0 %}
-    <div style="font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); margin-bottom: 8px;">Heads up</div>
-    <div style="display: flex; flex-direction: column; gap: 8px;">
-        {% for item in heads_up_items[:2] %}
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 0.84rem;">
-            <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
-                <i class="{{ item.icon }}" style="color: {{ item.color }}; flex-shrink: 0;"></i>
-                <span style="color: var(--text-muted);">{{ item.text }}</span>
+{% else %}
+<!-- Original Zero-Data / Onboarding & Import Command Center -->
+<div class="card empty-dashboard-hero" style="padding: 40px 36px; border-top: 3.5px solid var(--accent-orange); margin-bottom: 24px; position: relative; overflow: hidden;">
+    <div style="position: absolute; top: -60px; right: -40px; width: 240px; height: 240px; background: radial-gradient(circle, rgba(249, 115, 22, 0.15) 0%, transparent 70%); pointer-events: none;"></div>
+    <div style="max-width: 680px; position: relative; z-index: 1;">
+        <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; background: rgba(249, 115, 22, 0.12); border: 1px solid rgba(249, 115, 22, 0.3); border-radius: 20px; font-size: 0.72rem; font-weight: 700; color: #fb923c; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 14px;">
+            <i class="fa-solid fa-sparkles"></i> Getting Started
+        </div>
+        <h2 style="font-size: 1.55rem; font-weight: 800; letter-spacing: -0.02em; color: var(--text-main); margin-bottom: 8px;">
+            Import your financial data to activate your dashboard
+        </h2>
+        <p style="color: var(--text-muted); font-size: 0.88rem; line-height: 1.6; margin-bottom: 28px;">
+            You are currently viewing an empty workspace. SpendWise displays monthly budget pacing, category distributions, burn velocity, and AI financial runway once you import bank statements or record your expenses.
+        </p>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; position: relative; z-index: 1;">
+        <div class="empty-action-card empty-action-sky" style="border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+                <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); display: flex; align-items: center; justify-content: center; color: #38bdf8; font-size: 1.25rem; margin-bottom: 14px;">
+                    <i class="fa-solid fa-file-csv"></i>
+                </div>
+                <h3 style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Import Bank Statement</h3>
+                <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">Upload CSV, Excel, or PDF bank statements with automatic AI categorization.</p>
             </div>
-            <a href="{{ item.url }}" style="font-size: 0.78rem; color: var(--accent-orange); text-decoration: none; font-weight: 600; white-space: nowrap;">
-                {{ item.link_text }} &rarr;
+            <button type="button" class="btn-blue-upload" style="width: 100%;" onclick="openModal('importCsvModal')">
+                <i class="fa-solid fa-cloud-arrow-up"></i> Upload Statement
+            </button>
+        </div>
+        <div class="empty-action-card empty-action-orange" style="border: 1px solid rgba(249, 115, 22, 0.28); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+                <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(249, 115, 22, 0.15); border: 1px solid rgba(249, 115, 22, 0.35); display: flex; align-items: center; justify-content: center; color: var(--accent-orange); font-size: 1.25rem; margin-bottom: 14px;">
+                    <i class="fa-solid fa-receipt"></i>
+                </div>
+                <h3 style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Record Single Expense</h3>
+                <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">Quickly log coffee, commute, shopping, or dining expenses with category tags.</p>
+            </div>
+            <button type="button" class="btn-primary" style="justify-content: center; padding: 10px 14px; font-weight: 700;" onclick="openModal('quickAddExpenseModal')">
+                <i class="fa-solid fa-plus"></i> Add First Expense
+            </button>
+        </div>
+        <div class="empty-action-card empty-action-emerald" style="border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+                <div style="width: 44px; height: 44px; border-radius: 12px; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); display: flex; align-items: center; justify-content: center; color: #34d399; font-size: 1.25rem; margin-bottom: 14px;">
+                    <i class="fa-solid fa-bullseye"></i>
+                </div>
+                <h3 style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Set Monthly Budget</h3>
+                <p style="font-size: 0.78rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">Establish your personal monthly spending threshold and category limits.</p>
+            </div>
+            <a href="{{ url_for('budget') }}" class="btn-outline" style="justify-content: center; padding: 10px 14px; font-weight: 700; color: #34d399; border-color: rgba(16, 185, 129, 0.4); text-decoration: none;">
+                <i class="fa-solid fa-sliders"></i> Configure Targets
             </a>
         </div>
-        {% endfor %}
-    </div>
-    {% else %}
-    <div style="display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: var(--text-muted);">
-        <i class="fa-solid fa-circle-check" style="color: #10b981;"></i>
-        <span>You're on track — no overdue bills, budget overruns, or unusual spending alerts.</span>
-    </div>
-    {% endif %}
-</div>
-
-{% else %}
-<!-- Friendly Empty State for New Users -->
-<div class="card" style="text-align: center; padding: 64px 24px; border: 1px solid rgba(255,255,255,0.08); box-shadow: none;">
-    <div style="width: 64px; height: 64px; border-radius: 18px; background: rgba(249, 115, 22, 0.12); display: flex; align-items: center; justify-content: center; margin: 0 auto 18px; font-size: 1.7rem; color: var(--accent-orange);">
-        <i class="fa-solid fa-receipt"></i>
-    </div>
-    <h2 style="font-size: 1.3rem; font-weight: 800; margin-bottom: 8px;">Add your first expense</h2>
-    <p style="color: var(--text-muted); font-size: 0.9rem; max-width: 440px; margin: 0 auto 24px; line-height: 1.5;">
-        Log your first purchase or upload a bank statement to see your spending chart, budget progress, and insights here.
-    </p>
-    <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap;">
-        <button type="button" class="btn-primary" onclick="openModal('quickAddExpenseModal')">
-            <i class="fa-solid fa-plus"></i> Add your first expense
-        </button>
-        <button type="button" class="btn-outline" onclick="openModal('importCsvModal')">
-            <i class="fa-solid fa-file-import"></i> Import Statement
-        </button>
     </div>
 </div>
 {% endif %}
 
 <style>
-@media (max-width: 900px) {
-    .dash-3cards { grid-template-columns: 1fr !important; }
-    .dash-2col { grid-template-columns: 1fr !important; }
+@media (max-width: 1024px) {
+    .dash-3compact-grid, .dash-2charts-grid, .dash-2lists-grid {
+        grid-template-columns: 1fr !important;
+    }
 }
 </style>
 {% endblock %}
 
 {% block scripts %}
 <script>
-document.addEventListener('DOMContentLoaded', function() {
-    const dEl = document.getElementById('dashTodayDate');
-    if (dEl) {
-        dEl.textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
-    }
+    // Original Monthly Expenses Overview Spline Gradient Chart
+    const trendEl = document.getElementById('monthlyTrendChart');
+    if (trendEl) {
+        const trendCtx = trendEl.getContext('2d');
+        const orangeGradient = trendCtx.createLinearGradient(0, 0, 0, 225);
+        orangeGradient.addColorStop(0, 'rgba(249, 115, 22, 0.35)');
+        orangeGradient.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
 
-    const canvas = document.getElementById('spendingMonthChart');
-    if (canvas) {
-        const ctx = canvas.getContext('2d');
-        const grad = ctx.createLinearGradient(0, 0, 0, 225);
-        grad.addColorStop(0, 'rgba(249, 115, 22, 0.25)');
-        grad.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
-
-        window._dailyLabels = {{ trend_labels|tojson }};
-        window._dailyValues = {{ trend_values|tojson }};
-        window._weeklyLabels = {{ weekly_labels|tojson }};
-        window._weeklyValues = {{ weekly_values|tojson }};
-
-        window.spendingMonthChartInstance = new Chart(ctx, {
+        window.monthlyTrendChartInstance = new Chart(trendCtx, {
             type: 'line',
             data: {
-                labels: window._dailyLabels,
+                labels: {{ trend_labels|tojson }},
                 datasets: [{
-                    label: 'Spent',
-                    data: window._dailyValues,
+                    label: 'Expenses (₹)',
+                    data: {{ trend_values|tojson }},
                     borderColor: '#f97316',
-                    borderWidth: 2,
+                    borderWidth: 2.5,
                     fill: true,
-                    backgroundColor: grad,
-                    tension: 0.35,
-                    pointRadius: 2.5,
-                    pointHoverRadius: 5,
-                    pointBackgroundColor: '#f97316'
+                    backgroundColor: orangeGradient,
+                    tension: 0.4,
+                    pointBackgroundColor: '#f97316',
+                    pointBorderColor: '#fff',
+                    pointRadius: 3,
+                    pointHoverRadius: 6
                 }]
             },
             options: {
@@ -203,53 +432,71 @@ document.addEventListener('DOMContentLoaded', function() {
                 plugins: {
                     legend: { display: false },
                     tooltip: {
-                        backgroundColor: '#111827',
+                        backgroundColor: '#161c28',
                         borderColor: 'rgba(255,255,255,0.1)',
                         borderWidth: 1,
+                        titleColor: '#fff',
+                        bodyColor: '#f97316',
                         callbacks: {
-                            label: (c) => '₹ ' + Number(c.parsed.y || 0).toLocaleString('en-IN')
+                            label: function(context) { return '₹ ' + context.parsed.y.toLocaleString('en-IN'); }
                         }
                     }
                 },
                 scales: {
-                    x: { grid: { display: false }, ticks: { color: '#64748b', font: { size: 10 }, maxTicksLimit: 8 } },
+                    x: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: '#64748b', font: { size: 10 } } },
                     y: {
-                        grid: { color: 'rgba(255,255,255,0.04)' },
+                        grid: { color: 'rgba(255,255,255,0.03)' },
                         ticks: {
                             color: '#64748b',
                             font: { size: 10 },
-                            callback: (v) => '₹' + (v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v)
+                            callback: function(v) { return '₹' + (v >= 1000 ? (v/1000).toFixed(0) + 'k' : v); }
                         }
                     }
                 }
             }
         });
     }
-});
 
-function switchSpendingChart(mode) {
-    const ch = window.spendingMonthChartInstance;
-    const btnD = document.getElementById('btnToggleDaily');
-    const btnW = document.getElementById('btnToggleWeekly');
-    if (!ch) return;
+    // Original Category Doughnut Chart
+    const donutEl = document.getElementById('categoryDonutChart');
+    if (donutEl) {
+        const donutCtx = donutEl.getContext('2d');
+        const labels = {{ cat_labels|tojson if cat_labels else ['No data']|tojson }};
+        const values = {{ cat_values|tojson if cat_values else [1]|tojson }};
+        const defaultColors = ['#f97316', '#ec4899', '#3b82f6', '#10b981', '#8b5cf6', '#64748b', '#6366f1', '#ef4444'];
+        const bgColors = {{ cat_labels|length }} > 0
+            ? defaultColors.slice(0, {{ cat_labels|length }})
+            : ['rgba(255,255,255,0.08)'];
 
-    if (mode === 'weekly') {
-        ch.config.type = 'bar';
-        ch.data.labels = window._weeklyLabels;
-        ch.data.datasets[0].data = window._weeklyValues;
-        ch.data.datasets[0].backgroundColor = 'rgba(249, 115, 22, 0.75)';
-        ch.data.datasets[0].borderRadius = 6;
-        if (btnW) { btnW.style.background = 'rgba(249,115,22,0.2)'; btnW.style.color = '#fb923c'; }
-        if (btnD) { btnD.style.background = 'transparent'; btnD.style.color = 'var(--text-dim)'; }
-    } else {
-        ch.config.type = 'line';
-        ch.data.labels = window._dailyLabels;
-        ch.data.datasets[0].data = window._dailyValues;
-        ch.data.datasets[0].backgroundColor = 'rgba(249, 115, 22, 0.16)';
-        if (btnD) { btnD.style.background = 'rgba(249,115,22,0.2)'; btnD.style.color = '#fb923c'; }
-        if (btnW) { btnW.style.background = 'transparent'; btnW.style.color = 'var(--text-dim)'; }
+        window.categoryDonutChartInstance = new Chart(donutCtx, {
+            type: 'doughnut',
+            data: {
+                labels: labels,
+                datasets: [{
+                    data: values,
+                    backgroundColor: bgColors,
+                    borderWidth: 2,
+                    borderColor: '#161c28',
+                    hoverOffset: 4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '72%',
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        backgroundColor: '#161c28',
+                        callbacks: {
+                            label: function(ctx) {
+                                return ' ' + ctx.label + ': ₹' + ctx.parsed.toLocaleString('en-IN');
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
-    ch.update();
-}
 </script>
 {% endblock %}
