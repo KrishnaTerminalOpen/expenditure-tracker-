@@ -468,6 +468,19 @@ def init_db(force=False):
     )
     """)
 
+    # Module 3: Smart Categorization User Corrections / Training Data
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS category_training_data (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        description TEXT NOT NULL,
+        predicted_category TEXT,
+        corrected_category TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
     # Ensure account_id exists on expenses table
     cursor.execute("PRAGMA table_info(expenses)")
     exp_columns = [col[1] for col in cursor.fetchall()]

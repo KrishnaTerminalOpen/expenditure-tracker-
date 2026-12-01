@@ -239,6 +239,7 @@
                 </button>
             </div>
             <form action="{{ url_for('add_expense') }}" method="POST" id="quickAddExpenseForm" onsubmit="return handleInstantExpenseSubmit(this, 'quickAddExpenseModal', event);">
+                <input type="hidden" name="predicted_category" value="">
                 <div class="form-group">
                     <label>Title / Description</label>
                     <input type="text" name="title" required class="form-input" placeholder="e.g. Lunch at Cafe, Grocery Shopping">
@@ -255,7 +256,10 @@
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div class="form-group">
-                        <label>Category</label>
+                        <label style="display:flex; justify-content:space-between; align-items:center;">
+                            <span>Category</span>
+                            <span class="ai-cat-badge" style="display:none; font-size:0.68rem; color:#34d399; font-weight:700;"></span>
+                        </label>
                         <select name="category" class="form-select">
                             <option value="Food & Dining">Food & Dining</option>
                             <option value="Shopping">Shopping</option>
@@ -1579,5 +1583,57 @@
     </script>
     {% endif %}
     {% block scripts %}{% endblock %}
+    <script>
+        function attachSmartCategorizer(formId) {
+            const form = document.getElementById(formId);
+            if (!form) return;
+            const titleInput = form.querySelector('input[name="title"]');
+            const catSelect = form.querySelector('select[name="category"]');
+            const predInput = form.querySelector('input[name="predicted_category"]');
+            const badge = form.querySelector('.ai-cat-badge');
+            if (!titleInput || !catSelect) return;
+
+            let userOverrode = false;
+            let debounceTimer = null;
+
+            catSelect.addEventListener('change', () => {
+                userOverrode = true;
+            });
+
+            titleInput.addEventListener('input', () => {
+                const desc = (titleInput.value || '').trim();
+                clearTimeout(debounceTimer);
+                if (desc.length < 3) {
+                    if (badge) badge.style.display = 'none';
+                    return;
+                }
+                debounceTimer = setTimeout(async () => {
+                    try {
+                        const res = await fetch('/api/categorize/suggest', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ description: desc })
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        if (predInput) predInput.value = data.category || '';
+                        if (badge && data.category) {
+                            badge.textContent = `AI: ${data.category} (${data.confidence_pct}%)`;
+                            badge.style.display = 'inline';
+                        }
+                        if (!userOverrode && data.category) {
+                            const hasOpt = Array.from(catSelect.options).some(o => o.value === data.category);
+                            if (hasOpt) catSelect.value = data.category;
+                        }
+                    } catch (e) {}
+                }, 250);
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            attachSmartCategorizer('quickAddExpenseForm');
+            attachSmartCategorizer('mainAddExpenseForm');
+        });
+    </script>
 </body>
 </html>

@@ -27,6 +27,7 @@ from database import get_db, init_db, hash_pw, check_pw, sync_account_balance
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 from assistant_service import check_and_record_rate_limit, run_assistant_turn
+from categorizer import SmartCategorizer, get_categorizer_for_user, record_category_correction
 
 # Load environment variables from .env file
 load_dotenv()
@@ -1468,6 +1469,10 @@ def add_expense():
         INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (user['id'], title, amount, category, payment_method, date_val, notes, account_id))
+
+    predicted_category = request.form.get('predicted_category', '').strip()
+    if predicted_category and predicted_category != category:
+        record_category_correction(conn, user['id'], title, predicted_category, category)
     conn.commit()
     new_id = getattr(cur, 'lastrowid', None)
 
@@ -3322,39 +3327,35 @@ def delete_income(inc_id):
 # SMART CSV BANK STATEMENT IMPORT ENGINE
 # ==========================================
 
+_DEFAULT_CATEGORIZER = SmartCategorizer()
+
 def auto_detect_category(text: str) -> tuple[str, str]:
-    t = text.lower()
-    if any(k in t for k in ['swiggy', 'zomato', 'cafe', 'coffee', 'starbucks', 'restaurant', 'food', 'mcdonald', 'burger', 'pizza', 'domino', 'dine', 'lunch', 'dinner', 'bakery']):
-        cat = 'Food & Dining'
-    elif any(k in t for k in ['amazon', 'flipkart', 'myntra', 'zara', 'nike', 'shopping', 'retail', 'mart', 'grocer', 'store', 'cloth', 'blinkit', 'zepto', 'instamart']):
-        cat = 'Shopping'
-    elif any(k in t for k in ['uber', 'ola', 'rapido', 'fuel', 'petrol', 'diesel', 'shell', 'irctc', 'train', 'metro', 'bus', 'flight', 'indigo', 'airline', 'toll', 'fastag']):
-        cat = 'Transport'
-    elif any(k in t for k in ['netflix', 'spotify', 'hotstar', 'prime', 'cinema', 'pvr', 'movie', 'theatre', 'gaming', 'steam', 'playstation', 'concert', 'event']):
-        cat = 'Entertainment'
-    elif any(k in t for k in ['electricity', 'water', 'gas', 'broadband', 'wifi', 'airtel', 'jio', 'vi', 'bill', 'recharge', 'power', 'bescom', 'tneb', 'aws', 'cloud', 'github']):
-        cat = 'Bills & Utilities'
-    elif any(k in t for k in ['hospital', 'pharmacy', 'medicine', 'apollo', 'doctor', 'clinic', 'dentist', 'health', 'cult', 'gym', 'fitness', 'opticals']):
-        cat = 'Health'
-    elif any(k in t for k in ['udemy', 'coursera', 'course', 'book', 'education', 'school', 'college', 'tuition', 'exam', 'cert']):
-        cat = 'Education'
-    else:
-        cat = 'Others'
+    res = _DEFAULT_CATEGORIZER.predict(text)
+    return res["category"], res["payment_method"]
 
-    if any(k in t for k in ['upi', 'gpay', 'phonepe', 'paytm']):
-        pm = 'UPI'
-    elif any(k in t for k in ['atm', 'cash', 'wdl']):
-        pm = 'Cash'
-    elif any(k in t for k in ['credit card', 'cc']):
-        pm = 'Credit Card'
-    elif any(k in t for k in ['debit card', 'dc', 'pos']):
-        pm = 'Debit Card'
-    elif any(k in t for k in ['neft', 'rtgs', 'imps', 'transfer', 'ach']):
-        pm = 'Bank Transfer'
-    else:
-        pm = 'UPI'
-
-    return cat, pm
+@app.route('/api/categorize/suggest', methods=['POST'])
+@login_required
+def api_categorize_suggest():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    data = request.get_json(silent=True) or {}
+    desc = str(data.get('description') or '').strip()
+    if not desc:
+        return jsonify({
+            "category": "Others",
+            "confidence": 0.35,
+            "confidence_pct": 35,
+            "payment_method": "UPI",
+            "source": "default"
+        })
+    conn = get_db()
+    try:
+        cat_engine = get_categorizer_for_user(conn, user['id'])
+        result = cat_engine.predict(desc)
+        return jsonify(result)
+    finally:
+        conn.close()
 
 DATE_PATTERNS = [
     (r'\b(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b', ['%Y-%m-%d', '%Y/%m/%d']),
@@ -3659,32 +3660,137 @@ def import_statement():
             return redirect(url_for('expenses'))
 
         conn = get_db()
-        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (user['id'],)).fetchone()
-        if not def_acc:
-            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (user['id'],)).fetchone()
-        target_acc_id = def_acc['id'] if def_acc else None
-
-        for t in transactions:
-            conn.execute("""
-                INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (user['id'], t['title'], t['amount'], t['category'], t['payment_method'], t['expense_date'], t.get('notes', 'Imported Statement'), target_acc_id))
-
-        conn.commit()
-        if target_acc_id:
-            sync_account_balance(target_acc_id, conn)
+        cat_engine = get_categorizer_for_user(conn, user['id'])
+        categories = conn.execute("SELECT name FROM categories WHERE user_id = ? ORDER BY id ASC", (user['id'],)).fetchall()
+        payment_methods = conn.execute("SELECT name FROM payment_methods WHERE user_id = ? ORDER BY id ASC", (user['id'],)).fetchall()
+        accounts = conn.execute("SELECT id, name, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (user['id'],)).fetchall()
         conn.close()
-        invalidate_dashboard_cache(user['id'])
 
-        dates = [t['expense_date'][:10] for t in transactions]
-        min_date = min(dates)
-        max_date = max(dates)
-        date_range_str = f" (dates: {min_date} to {max_date})" if min_date != max_date else f" (date: {min_date})"
+        preview_rows = []
+        for idx, t in enumerate(transactions):
+            pred = cat_engine.predict(t['title'])
+            chosen_cat = t.get('category') or pred['category']
+            # If CSV had no explicit category or auto_detect was used, attach model prediction & confidence
+            preview_rows.append({
+                "index": idx,
+                "title": t['title'],
+                "amount": t['amount'],
+                "category": chosen_cat,
+                "predicted_category": pred['category'],
+                "confidence_pct": pred['confidence_pct'],
+                "source": pred['source'],
+                "payment_method": t.get('payment_method') or pred['payment_method'],
+                "expense_date": t['expense_date'],
+                "notes": t.get('notes', 'Imported Statement')
+            })
 
-        flash(f"⚡ Successfully imported {len(transactions)} transactions{date_range_str} from '{file.filename}'! All records saved with their exact dates.", "success")
+        return render_template(
+            'import_preview.html',
+            user=user,
+            current_page='expenses',
+            filename=file.filename,
+            rows=preview_rows,
+            categories=[c['name'] for c in categories],
+            payment_methods=[p['name'] for p in payment_methods],
+            accounts=accounts
+        )
 
     except Exception as e:
         flash(f"Error parsing '{file.filename}': {str(e)}", "danger")
+        return redirect(url_for('expenses'))
+
+
+@app.route('/import/confirm', methods=['POST'])
+@login_required
+def confirm_import_statement():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+
+    raw_rows = request.form.get('rows_json', '[]')
+    try:
+        rows = json.loads(raw_rows)
+        if not isinstance(rows, list):
+            rows = []
+    except Exception:
+        rows = []
+
+    if not rows:
+        flash("No transactions selected for import.", "warning")
+        return redirect(url_for('expenses'))
+
+    conn = get_db()
+    try:
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+        if not def_acc:
+            def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? LIMIT 1", (uid,)).fetchone()
+        fallback_acc_id = def_acc['id'] if def_acc else None
+
+        touched_accounts = set()
+        imported_count = 0
+        corrections_count = 0
+        dates = []
+
+        for r in rows:
+            if not r.get('include', True):
+                continue
+            title = str(r.get('title') or '').strip()[:120]
+            if not title:
+                continue
+            try:
+                amt = round(float(r.get('amount', 0)), 2)
+            except (ValueError, TypeError):
+                continue
+            if amt <= 0:
+                continue
+
+            category = str(r.get('category') or 'Others').strip()
+            predicted_category = str(r.get('predicted_category') or '').strip()
+            payment_method = str(r.get('payment_method') or 'UPI').strip()
+            expense_date = str(r.get('expense_date') or datetime.now().strftime('%Y-%m-%d 12:00:00')).strip()
+            notes = str(r.get('notes') or 'Imported Statement').strip()[:200]
+
+            acc_id = fallback_acc_id
+            if r.get('account_id'):
+                try:
+                    req_acc = conn.execute("SELECT id FROM accounts WHERE id = ? AND user_id = ?", (int(r['account_id']), uid)).fetchone()
+                    if req_acc:
+                        acc_id = req_acc['id']
+                except (ValueError, TypeError):
+                    pass
+
+            conn.execute("""
+                INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (uid, title, amt, category, payment_method, expense_date, notes, acc_id))
+            imported_count += 1
+            dates.append(expense_date[:10])
+            if acc_id:
+                touched_accounts.add(acc_id)
+
+            if predicted_category and predicted_category != category:
+                record_category_correction(conn, uid, title, predicted_category, category)
+                corrections_count += 1
+
+        conn.commit()
+        for aid in touched_accounts:
+            sync_account_balance(aid, conn)
+        invalidate_dashboard_cache(uid)
+
+        if imported_count > 0:
+            min_date, max_date = min(dates), max(dates)
+            date_range_str = f" (dates: {min_date} to {max_date})" if min_date != max_date else f" (date: {min_date})"
+            learn_note = f" Learned from {corrections_count} category correction(s)." if corrections_count else ""
+            flash(f"⚡ Successfully imported {imported_count} transactions{date_range_str}!{learn_note}", "success")
+        else:
+            flash("No valid transactions were selected to import.", "warning")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error saving imported transactions: {str(e)}", "danger")
+    finally:
+        conn.close()
 
     return redirect(url_for('expenses'))
 

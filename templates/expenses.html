@@ -200,6 +200,7 @@
             </button>
         </div>
         <form action="{{ url_for('add_expense') }}" method="POST" id="mainAddExpenseForm" onsubmit="return handleInstantExpenseSubmit(this, 'addExpenseMainModal', event);">
+            <input type="hidden" name="predicted_category" value="">
             <div class="form-group">
                 <label>Description / Merchant</label>
                 <input type="text" name="title" required class="form-input" placeholder="e.g. Lunch at Cafe, Mobile Recharge">
@@ -216,7 +217,10 @@
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                 <div class="form-group">
-                    <label>Category</label>
+                    <label style="display:flex; justify-content:space-between; align-items:center;">
+                        <span>Category</span>
+                        <span class="ai-cat-badge" style="display:none; font-size:0.68rem; color:#34d399; font-weight:700;"></span>
+                    </label>
                     <select name="category" class="form-select">
                         {% for cat in categories %}
                         <option value="{{ cat.name }}">{{ cat.name }}</option>
