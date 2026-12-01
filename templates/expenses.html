@@ -27,6 +27,41 @@
 {% endif %}
 
 <!-- Module 3: Expense Management Header -->
+{% if apply_similar_count and apply_similar_count > 0 %}
+<div class="card" style="margin-bottom: 16px; padding: 14px 18px; border-left: 4px solid #f97316; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: rgba(249, 115, 22, 0.08);">
+    <div style="font-size: 0.85rem; color: var(--text-main);">
+        <i class="fa-solid fa-wand-magic-sparkles" style="color: #f97316; margin-right: 6px;"></i>
+        Apply <strong>{{ apply_similar_cat }}</strong> to <strong>{{ apply_similar_count }}</strong> similar "<strong>{{ apply_similar_title }}</strong>" transaction{{ 's' if apply_similar_count != 1 else '' }}?
+    </div>
+    <div style="display: flex; gap: 8px;">
+        <form action="{{ url_for('expenses_apply_category_similar') }}" method="POST" style="margin: 0;">
+            <input type="hidden" name="title" value="{{ apply_similar_title }}">
+            <input type="hidden" name="category" value="{{ apply_similar_cat }}">
+            <button type="submit" class="btn-primary" style="padding: 6px 14px; font-size: 0.78rem;">Apply to {{ apply_similar_count }} similar</button>
+        </form>
+        <a href="{{ url_for('expenses') }}" class="btn-outline" style="padding: 6px 12px; font-size: 0.78rem;">Dismiss</a>
+    </div>
+</div>
+{% endif %}
+
+{% if inconsistent_suggestions and inconsistent_suggestions|length > 0 %}
+<div class="card" style="margin-bottom: 16px; padding: 14px 18px; border-left: 4px solid #3b82f6; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: rgba(59, 130, 246, 0.08);">
+    <div style="font-size: 0.84rem; color: var(--text-main);">
+        <i class="fa-solid fa-layer-group" style="color: #60a5fa; margin-right: 6px;"></i>
+        <strong>Category Cleanup:</strong>
+        {% for s in inconsistent_suggestions[:2] %}
+            "{{ s.title }}" has multiple categories → suggest <strong>{{ s.suggested_category }}</strong> ({{ s.fix_count }} to update){{ ', ' if not loop.last else '' }}
+        {% endfor %}
+        {% if inconsistent_suggestions|length > 2 %} +{{ inconsistent_suggestions|length - 2 }} more{% endif %}
+    </div>
+    <form action="{{ url_for('expenses_cleanup_categories') }}" method="POST" style="margin: 0;">
+        <button type="submit" class="btn-outline" style="padding: 6px 14px; font-size: 0.78rem; border-color: rgba(59,130,246,0.45); color: #93c5fd;">
+            <i class="fa-solid fa-check-double"></i> Unify All
+        </button>
+    </form>
+</div>
+{% endif %}
+
 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; flex-wrap: wrap; gap: 14px;">
     <div>
         <h1 style="font-size: 1.5rem; font-weight: 800;">Expenses</h1>

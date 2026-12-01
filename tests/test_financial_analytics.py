@@ -42,17 +42,20 @@ class TestFinancialAnalytics(unittest.TestCase):
     def test_detect_category_spike_and_duplicate_and_new_large_merchant(self):
         today = date(2026, 11, 20)
         rows = [
-            # Normal Food & Dining transactions (5 baseline items ~200-250)
-            {"title": "Swiggy", "amount": 200, "category": "Food & Dining", "expense_date": "2026-10-05"},
-            {"title": "Swiggy", "amount": 220, "category": "Food & Dining", "expense_date": "2026-10-12"},
-            {"title": "Zomato", "amount": 210, "category": "Food & Dining", "expense_date": "2026-10-18"},
-            {"title": "Cafe", "amount": 230, "category": "Food & Dining", "expense_date": "2026-10-25"},
-            {"title": "Swiggy", "amount": 240, "category": "Food & Dining", "expense_date": "2026-11-02"},
-            # Huge spike in Food & Dining
-            {"title": "Luxury Banquet", "amount": 4500, "category": "Food & Dining", "expense_date": "2026-11-18"},
-            # Duplicate charge within 1 day
-            {"title": "Metro Card", "amount": 500, "category": "Transport", "expense_date": "2026-11-15"},
-            {"title": "Metro Card", "amount": 500, "category": "Transport", "expense_date": "2026-11-16"},
+            # Normal Food & Dining transactions (>= 8 items, median ~92)
+            {"title": "Tea", "amount": 85, "category": "Food & Dining", "expense_date": "2026-10-05"},
+            {"title": "Coffee", "amount": 90, "category": "Food & Dining", "expense_date": "2026-10-08"},
+            {"title": "Lunch", "amount": 92, "category": "Food & Dining", "expense_date": "2026-10-12"},
+            {"title": "Snack", "amount": 95, "category": "Food & Dining", "expense_date": "2026-10-18"},
+            {"title": "Breakfast", "amount": 88, "category": "Food & Dining", "expense_date": "2026-10-25"},
+            {"title": "Tiffin", "amount": 92, "category": "Food & Dining", "expense_date": "2026-11-02"},
+            {"title": "Roll", "amount": 94, "category": "Food & Dining", "expense_date": "2026-11-05"},
+            {"title": "Dosa", "amount": 91, "category": "Food & Dining", "expense_date": "2026-11-10"},
+            # Unusual spend in Food & Dining
+            {"title": "Luxury Banquet", "amount": 200, "category": "Food & Dining", "expense_date": "2026-11-18"},
+            # Duplicate charge: same description + same amount + same account within 10 minutes
+            {"title": "Metro Card", "amount": 500, "category": "Transport", "account_id": 1, "expense_date": "2026-11-16 10:00:00"},
+            {"title": "Metro Card", "amount": 500, "category": "Transport", "account_id": 1, "expense_date": "2026-11-16 10:05:00"},
             # Large new merchant
             {"title": "Apple Store Online", "amount": 12000, "category": "Shopping", "expense_date": "2026-11-19"},
         ]
@@ -62,6 +65,28 @@ class TestFinancialAnalytics(unittest.TestCase):
         self.assertIn("category_spike", types)
         self.assertIn("duplicate_charge", types)
         self.assertIn("new_large_merchant", types)
+
+        spike = next(a for a in anomalies if a["type"] == "category_spike")
+        self.assertEqual(spike["message"], "₹200 is much higher than your usual ₹92 for Food & Dining")
+
+    def test_no_false_duplicate_for_regular_milk_or_different_account_or_under_8_txns(self):
+        today = date(2026, 11, 20)
+        rows = [
+            # Regular merchant: Milk bought 4 times in 30 days (even twice on same day!) -> NEVER duplicate
+            {"title": "Milk", "amount": 60, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-01 07:00:00"},
+            {"title": "Milk", "amount": 60, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-10 07:00:00"},
+            {"title": "Milk", "amount": 60, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-19 07:00:00"},
+            {"title": "Milk", "amount": 60, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-19 07:03:00"},
+            # Different accounts within 5 min -> NOT duplicate
+            {"title": "Cab", "amount": 250, "category": "Transport", "account_id": 1, "expense_date": "2026-11-18 09:00:00"},
+            {"title": "Cab", "amount": 250, "category": "Transport", "account_id": 2, "expense_date": "2026-11-18 09:04:00"},
+            # Different times (> 10 min apart) -> NOT duplicate
+            {"title": "Coffee", "amount": 150, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-17 09:00:00"},
+            {"title": "Coffee", "amount": 150, "category": "Food & Dining", "account_id": 1, "expense_date": "2026-11-17 18:00:00"},
+        ]
+        # Note: Food & Dining only has 6 items (< 8), so no category_spike either
+        anomalies = detect_spending_anomalies(rows, today_date=today)
+        self.assertEqual([a for a in anomalies if a["type"] in ("duplicate_charge", "category_spike")], [])
 
     def test_financial_health_score_bounds_and_tips(self):
         fhs = compute_financial_health_score(

@@ -1,5 +1,6 @@
+import sqlite3
 import unittest
-from categorizer import SmartCategorizer
+from categorizer import SmartCategorizer, find_inconsistent_categories, apply_category_to_similar
 
 
 SAMPLE_DESCRIPTIONS = [
@@ -58,9 +59,27 @@ class TestSmartCategorizer(unittest.TestCase):
         pred_exact = categorizer.predict("ACME COWORKING DESK")
         self.assertEqual(pred_exact["category"], "Bills & Utilities")
         self.assertGreaterEqual(pred_exact["confidence_pct"], 90)
-
         pred_similar = categorizer.predict("ACME COWORKING PASS")
         self.assertEqual(pred_similar["category"], "Bills & Utilities")
+
+    def test_inconsistent_category_detection_and_bulk_cleanup(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE expenses (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, category TEXT, expense_date TEXT)")
+        conn.execute("CREATE TABLE category_training_data (id INTEGER PRIMARY KEY, user_id INTEGER, description TEXT, predicted_category TEXT, corrected_category TEXT)")
+        conn.execute("INSERT INTO expenses (user_id, title, category, expense_date) VALUES (1, 'Milk', 'Food & Dining', '2026-11-10')")
+        conn.execute("INSERT INTO expenses (user_id, title, category, expense_date) VALUES (1, 'Milk', 'Food & Dining', '2026-11-11')")
+        conn.execute("INSERT INTO expenses (user_id, title, category, expense_date) VALUES (1, 'Milk', 'Shopping', '2026-11-12')")
+
+        suggestions = find_inconsistent_categories(conn, 1)
+        self.assertEqual(len(suggestions), 1)
+        self.assertEqual(suggestions[0]["title"], "Milk")
+        self.assertEqual(suggestions[0]["suggested_category"], "Food & Dining")
+        self.assertEqual(suggestions[0]["fix_count"], 1)
+
+        updated = apply_category_to_similar(conn, 1, "Milk", "Food & Dining")
+        self.assertEqual(updated, 1)
+        self.assertEqual(find_inconsistent_categories(conn, 1), [])
 
 
 if __name__ == "__main__":

@@ -374,3 +374,89 @@ def record_category_correction(conn, user_id: int, description: str, predicted_c
         )
     except Exception:
         pass
+
+
+def find_inconsistent_categories(conn, user_id: int) -> list[dict]:
+    """
+    Finds expense descriptions that have been assigned multiple different categories
+    and suggests a single unified category (preferring user's learned correction,
+    otherwise the most frequent / most recent category).
+    """
+    rows = conn.execute(
+        """
+        SELECT id, title, category, expense_date
+        FROM expenses
+        WHERE user_id = ?
+        ORDER BY expense_date DESC, id DESC
+        """,
+        (user_id,),
+    ).fetchall()
+
+    corr_rows = conn.execute(
+        """
+        SELECT description, corrected_category
+        FROM category_training_data
+        WHERE user_id = ?
+        ORDER BY id DESC
+        """,
+        (user_id,),
+    ).fetchall()
+    learned = {}
+    for cr in corr_rows:
+        dn = (cr["description"] or "").strip().lower()
+        if dn and dn not in learned:
+            learned[dn] = cr["corrected_category"]
+
+    groups: dict[str, list] = {}
+    for r in rows:
+        t_norm = (r["title"] or "").strip().lower()
+        if not t_norm:
+            continue
+        groups.setdefault(t_norm, []).append(r)
+
+    suggestions = []
+    for t_norm, items in groups.items():
+        cat_counts: dict[str, int] = {}
+        for it in items:
+            c = it["category"] or "Others"
+            cat_counts[c] = cat_counts.get(c, 0) + 1
+        if len(cat_counts) <= 1:
+            continue
+
+        if t_norm in learned:
+            suggested = learned[t_norm]
+        else:
+            # Most frequent, tie-broken by most recent (items[0])
+            suggested = max(cat_counts.keys(), key=lambda c: (cat_counts[c], c == items[0]["category"]))
+
+        fix_count = sum(cnt for c, cnt in cat_counts.items() if c != suggested)
+        if fix_count > 0:
+            suggestions.append({
+                "title": items[0]["title"].strip(),
+                "title_norm": t_norm,
+                "suggested_category": suggested,
+                "current_categories": cat_counts,
+                "fix_count": fix_count,
+                "total_count": len(items),
+            })
+
+    suggestions.sort(key=lambda s: (-s["fix_count"], s["title_norm"]))
+    return suggestions
+
+
+def apply_category_to_similar(conn, user_id: int, title: str, target_category: str, predicted_category: str = "") -> int:
+    """Updates all matching-description expenses to `target_category` and records the correction."""
+    t_clean = (title or "").strip()
+    cat_clean = (target_category or "").strip()
+    if not t_clean or not cat_clean:
+        return 0
+    cur = conn.execute(
+        """
+        UPDATE expenses
+        SET category = ?
+        WHERE user_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND category != ?
+        """,
+        (cat_clean, user_id, t_clean, cat_clean),
+    )
+    record_category_correction(conn, user_id, t_clean, predicted_category or "Inconsistent", cat_clean)
+    return cur.rowcount or 0

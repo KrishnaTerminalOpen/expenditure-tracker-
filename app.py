@@ -29,7 +29,13 @@ from database import get_db, init_db, hash_pw, check_pw, sync_account_balance
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 from assistant_service import check_and_record_rate_limit, run_assistant_turn
-from categorizer import SmartCategorizer, get_categorizer_for_user, record_category_correction
+from categorizer import (
+    SmartCategorizer,
+    get_categorizer_for_user,
+    record_category_correction,
+    find_inconsistent_categories,
+    apply_category_to_similar,
+)
 from financial_analytics import (
     compute_month_end_forecast,
     detect_spending_anomalies,
@@ -1731,7 +1737,7 @@ def _build_dashboard_context(conn, user):
 
     if len(heads_up_items) < 2:
         anom_rows = conn.execute(
-            "SELECT title, amount, category, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ? ORDER BY expense_date DESC",
+            "SELECT title, amount, category, expense_date, account_id, payment_method FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ? ORDER BY expense_date DESC",
             (uid, ninety_days_ago)
         ).fetchall()
         anomalies = detect_spending_anomalies(anom_rows, today_date=today)
@@ -1917,7 +1923,15 @@ def expenses():
     payment_methods = get_user_payment_methods(uid, conn)
     accounts = conn.execute("SELECT id, name, type, current_balance, icon, color, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
 
+    inconsistent_suggestions = find_inconsistent_categories(conn, uid)
     conn.close()
+
+    apply_similar_title = request.args.get('apply_similar_title', '').strip()
+    apply_similar_cat = request.args.get('apply_similar_cat', '').strip()
+    try:
+        apply_similar_count = int(request.args.get('apply_similar_count', 0) or 0)
+    except (ValueError, TypeError):
+        apply_similar_count = 0
 
     return render_template(
         'expenses.html',
@@ -1933,7 +1947,11 @@ def expenses():
         total_pages=total_pages,
         search_query=search_query,
         category_filter=category_filter,
-        period_filter=period_filter
+        period_filter=period_filter,
+        inconsistent_suggestions=inconsistent_suggestions,
+        apply_similar_title=apply_similar_title,
+        apply_similar_cat=apply_similar_cat,
+        apply_similar_count=apply_similar_count,
     )
 
 @app.route('/expenses/add', methods=['POST'])
@@ -2049,8 +2067,9 @@ def edit_expense(exp_id):
     notes = request.form.get('notes', '').strip()
 
     conn = get_db()
-    old_exp = conn.execute("SELECT account_id FROM expenses WHERE id = ? AND user_id = ?", (exp_id, user['id'])).fetchone()
+    old_exp = conn.execute("SELECT title, category, account_id FROM expenses WHERE id = ? AND user_id = ?", (exp_id, user['id'])).fetchone()
     old_acc_id = old_exp['account_id'] if old_exp else None
+    old_cat = old_exp['category'] if old_exp else None
 
     acc_id_raw = request.form.get('account_id')
     account_id = None
@@ -2068,6 +2087,15 @@ def edit_expense(exp_id):
         SET title = ?, amount = ?, category = ?, payment_method = ?, notes = ?, account_id = ?
         WHERE id = ? AND user_id = ?
     """, (title, amount, category, payment_method, notes, account_id, exp_id, user['id']))
+
+    similar_count = 0
+    if old_cat and old_cat != category:
+        record_category_correction(conn, user['id'], title, old_cat, category)
+        similar_count = conn.execute(
+            "SELECT COUNT(*) FROM expenses WHERE user_id = ? AND id != ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND category != ?",
+            (user['id'], exp_id, title, category),
+        ).fetchone()[0] or 0
+
     conn.commit()
 
     if account_id:
@@ -2080,7 +2108,47 @@ def edit_expense(exp_id):
     invalidate_user_cache(user['id'])
 
     flash("Expense updated successfully!", "success")
+    if similar_count > 0:
+        return redirect(url_for(
+            'expenses',
+            apply_similar_title=title,
+            apply_similar_cat=category,
+            apply_similar_count=similar_count,
+        ))
     return redirect(request.referrer or url_for('expenses'))
+
+
+@app.route('/expenses/apply-category-similar', methods=['POST'])
+@login_required
+def expenses_apply_category_similar():
+    user = get_current_user()
+    title = request.form.get('title', '').strip()
+    target_category = request.form.get('category', '').strip()
+    conn = get_db()
+    updated = apply_category_to_similar(conn, user['id'], title, target_category)
+    conn.commit()
+    conn.close()
+    invalidate_dashboard_cache(user['id'])
+    invalidate_user_cache(user['id'])
+    flash(f"Applied '{target_category}' to {updated} similar '{title}' transaction(s)!", "success")
+    return redirect(url_for('expenses'))
+
+
+@app.route('/expenses/cleanup-categories', methods=['POST'])
+@login_required
+def expenses_cleanup_categories():
+    user = get_current_user()
+    conn = get_db()
+    suggestions = find_inconsistent_categories(conn, user['id'])
+    total_fixed = 0
+    for s in suggestions:
+        total_fixed += apply_category_to_similar(conn, user['id'], s['title'], s['suggested_category'])
+    conn.commit()
+    conn.close()
+    invalidate_dashboard_cache(user['id'])
+    invalidate_user_cache(user['id'])
+    flash(f"Cleaned up {total_fixed} inconsistent transaction(s)!", "success")
+    return redirect(url_for('expenses'))
 
 @app.route('/expenses/delete/<int:exp_id>', methods=['GET', 'POST'])
 @login_required
@@ -2667,7 +2735,7 @@ def generate_rule_based_insights(uid, conn):
     ninety_days_ago_str = (today - timedelta(days=90)).strftime('%Y-%m-%d')
     anomaly_exp_rows = conn.execute(
         """
-        SELECT title, amount, category, expense_date
+        SELECT title, amount, category, expense_date, account_id, payment_method
         FROM expenses
         WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?
         ORDER BY expense_date DESC

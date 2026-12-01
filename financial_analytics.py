@@ -11,11 +11,53 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 
-from period_summary import parse_expense_local_date, DEFAULT_TIMEZONE
+from period_summary import parse_expense_local_date, get_user_timezone, DEFAULT_TIMEZONE
 
 
 def _parse_date(val):
     return parse_expense_local_date(val, DEFAULT_TIMEZONE)
+
+
+def _parse_datetime(val) -> tuple[datetime | None, bool]:
+    """Returns (local_datetime_naive, has_explicit_time)."""
+    if isinstance(val, datetime):
+        if val.tzinfo is not None:
+            dt = val.astimezone(get_user_timezone(DEFAULT_TIMEZONE)).replace(tzinfo=None)
+        else:
+            dt = val
+        return dt, True
+    if isinstance(val, date):
+        return datetime(val.year, val.month, val.day), False
+    s = str(val or "").strip()
+    if not s:
+        return None, False
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        try:
+            d = datetime.strptime(s, "%Y-%m-%d")
+            return d, False
+        except ValueError:
+            return None, False
+    norm = s.replace(" ", "T")
+    if norm.endswith("Z"):
+        norm = norm[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(get_user_timezone(DEFAULT_TIMEZONE)).replace(tzinfo=None)
+        return dt, True
+    except ValueError:
+        d = _parse_date(s)
+        return (datetime(d.year, d.month, d.day), False) if d else (None, False)
+
+
+def _median(sorted_vals: list[float]) -> float:
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    mid = n // 2
+    if n % 2 == 1:
+        return sorted_vals[mid]
+    return (sorted_vals[mid - 1] + sorted_vals[mid]) / 2.0
 
 
 def compute_month_end_forecast(
@@ -238,30 +280,41 @@ def compute_month_end_forecast(
 def detect_spending_anomalies(expenses_rows, today_date=None):
     """
     Detects spending anomalies from user's expenses:
-    1. Category spike (z-score >= 2.0 above category normal with >= 4 txns)
-    2. Duplicate charges (same normalized title & amount within <= 2 days)
-    3. New merchant with large amount (>= 2x median and >= 1000)
-    expenses_rows: iterable of dicts/rows with title, amount, category, expense_date
+    1. Unusual spend: requires >= 8 transactions in the category, uses median & MAD
+       (modified z-score >= 3.5), plain-language message.
+    2. Duplicate charges: same description + same amount + same account within ~10 minutes
+       (or same day when time is unavailable); skips regular merchants (>= 3 purchases in 30d).
+    3. New merchant with large amount (>= 2.5x median and >= 1000).
     """
     today = today_date or date.today()
     recent_cutoff = today - timedelta(days=30)
 
     normalized = []
     for r in (expenses_rows or []):
-        d_obj = _parse_date(r["expense_date"] if isinstance(r, dict) or hasattr(r, "__getitem__") else None)
-        if not d_obj:
+        raw_ts = r["expense_date"] if isinstance(r, dict) or hasattr(r, "__getitem__") else None
+        dt_obj, has_time = _parse_datetime(raw_ts)
+        if not dt_obj:
             continue
+        d_obj = dt_obj.date()
         amt = float(r["amount"] or 0.0)
         if amt <= 0:
             continue
         title = str(r["title"] or "").strip()
         cat = str(r["category"] or "Others").strip()
+        if isinstance(r, dict):
+            acc_key = r.get("account_id") if r.get("account_id") is not None else (r.get("payment_method") or "")
+        else:
+            keys = r.keys() if hasattr(r, "keys") else ()
+            acc_key = r["account_id"] if ("account_id" in keys and r["account_id"] is not None) else (r["payment_method"] if "payment_method" in keys else "")
         normalized.append({
             "title": title,
             "title_norm": title.lower(),
             "amount": amt,
             "category": cat,
+            "account_key": str(acc_key or ""),
             "date": d_obj,
+            "dt": dt_obj,
+            "has_time": has_time,
         })
 
     if not normalized:
@@ -270,66 +323,91 @@ def detect_spending_anomalies(expenses_rows, today_date=None):
     anomalies = []
     seen_keys = set()
 
-    # 1. Category Spike (Z-score >= 2.0)
+    # 1. Unusual Spend (Median + MAD, minimum 8 transactions in category)
     by_cat = defaultdict(list)
     for item in normalized:
         by_cat[item["category"]].append(item)
 
     for cat, items in by_cat.items():
-        if len(items) < 4:
+        if len(items) < 8:
             continue
-        amounts = [x["amount"] for x in items]
-        mean_amt = sum(amounts) / len(amounts)
-        var_amt = sum((a - mean_amt) ** 2 for a in amounts) / len(amounts)
-        std_amt = math.sqrt(var_amt)
-        if std_amt <= 0:
+        amounts = sorted(x["amount"] for x in items)
+        med_amt = _median(amounts)
+        if med_amt <= 0:
             continue
+        abs_devs = sorted(abs(a - med_amt) for a in amounts)
+        mad = _median(abs_devs)
+
         for x in items:
-            if x["date"] >= recent_cutoff:
-                z = (x["amount"] - mean_amt) / std_amt
-                if z >= 2.0 and x["amount"] >= mean_amt * 1.5:
-                    key = ("spike", x["title_norm"], x["amount"], str(x["date"]))
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        anomalies.append({
-                            "type": "category_spike",
-                            "severity": "danger",
-                            "title": f"Unusual Spend in {cat}",
-                            "message": (
-                                f"'{x['title']}' (₹{x['amount']:,.0f} on {x['date']}) is "
-                                f"{z:.1f}x std above your {cat} average of ₹{mean_amt:,.0f}."
-                            ),
-                            "amount": x["amount"],
-                            "date": str(x["date"]),
-                        })
+            if x["date"] < recent_cutoff:
+                continue
+            is_unusual = False
+            if mad > 0:
+                mod_z = 0.6745 * (x["amount"] - med_amt) / mad
+                if mod_z >= 3.5 and x["amount"] >= med_amt * 1.75:
+                    is_unusual = True
+            elif x["amount"] >= med_amt * 2.5:
+                is_unusual = True
 
-    # 2. Duplicate Charges (same title & amount within <= 2 days in recent window)
-    by_sig = defaultdict(list)
-    for item in normalized:
-        if item["date"] >= recent_cutoff:
-            by_sig[(item["title_norm"], round(item["amount"], 2))].append(item)
-
-    for (t_norm, amt), items in by_sig.items():
-        if len(items) < 2:
-            continue
-        items_sorted = sorted(items, key=lambda x: x["date"])
-        for i in range(1, len(items_sorted)):
-            diff = (items_sorted[i]["date"] - items_sorted[i - 1]["date"]).days
-            if diff <= 2:
-                key = ("dup", t_norm, amt, str(items_sorted[i]["date"]))
+            if is_unusual:
+                key = ("spike", x["title_norm"], x["amount"], str(x["date"]))
                 if key not in seen_keys:
                     seen_keys.add(key)
                     anomalies.append({
-                        "type": "duplicate_charge",
-                        "severity": "warning",
-                        "title": "Possible Duplicate Charge",
-                        "message": (
-                            f"'{items_sorted[i]['title']}' for ₹{amt:,.0f} was charged twice "
-                            f"within {diff} day(s) ({items_sorted[i-1]['date']} and {items_sorted[i]['date']})."
-                        ),
-                        "amount": amt,
-                        "date": str(items_sorted[i]["date"]),
+                        "type": "category_spike",
+                        "severity": "danger",
+                        "title": f"Unusual Spend in {cat}",
+                        "message": f"₹{x['amount']:,.0f} is much higher than your usual ₹{med_amt:,.0f} for {cat}",
+                        "amount": x["amount"],
+                        "date": str(x["date"]),
                     })
+
+    # 2. Duplicate Charges: same description + same amount + same account within ~10 min / same day
+    #    Skip merchants with regular patterns (>= 3 similar purchases in past 30 days)
+    recent_merchant_counts = defaultdict(int)
+    for item in normalized:
+        if item["date"] >= recent_cutoff:
+            recent_merchant_counts[item["title_norm"]] += 1
+
+    by_sig = defaultdict(list)
+    for item in normalized:
+        if item["date"] >= recent_cutoff:
+            if recent_merchant_counts[item["title_norm"]] >= 3:
+                continue
+            by_sig[(item["title_norm"], round(item["amount"], 2), item["account_key"])].append(item)
+
+    for (t_norm, amt, _acc), items in by_sig.items():
+        if len(items) < 2:
+            continue
+        items_sorted = sorted(items, key=lambda x: x["dt"])
+        for i in range(1, len(items_sorted)):
+            prev_it = items_sorted[i - 1]
+            curr_it = items_sorted[i]
+            same_day = prev_it["date"] == curr_it["date"]
+            if not same_day:
+                continue
+            if prev_it["has_time"] and curr_it["has_time"]:
+                diff_secs = abs((curr_it["dt"] - prev_it["dt"]).total_seconds())
+                if diff_secs > 600:
+                    continue
+                window_desc = f"within {max(1, int(round(diff_secs / 60)))} min"
+            else:
+                window_desc = f"on {curr_it['date']}"
+
+            key = ("dup", t_norm, amt, _acc, str(curr_it["date"]))
+            if key not in seen_keys:
+                seen_keys.add(key)
+                anomalies.append({
+                    "type": "duplicate_charge",
+                    "severity": "warning",
+                    "title": "Possible Duplicate Charge",
+                    "message": (
+                        f"'{curr_it['title']}' for ₹{amt:,.0f} was charged twice "
+                        f"{window_desc}."
+                    ),
+                    "amount": amt,
+                    "date": str(curr_it["date"]),
+                })
 
     # 3. New Merchant with Large Amount
     all_amounts = sorted(x["amount"] for x in normalized)
