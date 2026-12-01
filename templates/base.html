@@ -204,17 +204,39 @@
 
             <!-- Page Dynamic Body -->
             <div class="page-container" id="pageContainer" style="transition: opacity 0.14s ease;">
-                <!-- Flash messages -->
+                <!-- Flash messages (Floating Auto-Dismiss Toast Popup) -->
                 {% with messages = get_flashed_messages(with_categories=true) %}
                     {% if messages %}
-                        <div class="flash-container">
+                        <div class="flash-container" id="flashToastContainer" style="position: fixed; top: 78px; right: 24px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; max-width: 380px; width: calc(100vw - 32px); pointer-events: none;">
                             {% for category, message in messages %}
-                                <div class="alert alert-{{ category }}">
-                                    <i class="fa-solid fa-circle-info"></i>
-                                    <span>{{ message }}</span>
+                                <div class="alert alert-{{ category }} flash-toast-item" style="pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: 12px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55); backdrop-filter: blur(12px); animation: flashSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1); transition: opacity 0.3s ease, transform 0.3s ease;">
+                                    <div style="display: flex; align-items: center; gap: 10px;">
+                                        <i class="fa-solid {{ 'fa-circle-check' if category == 'success' else ('fa-triangle-exclamation' if category in ['danger', 'warning'] else 'fa-circle-info') }}"></i>
+                                        <span style="font-size: 0.86rem; font-weight: 600;">{{ message }}</span>
+                                    </div>
+                                    <button type="button" onclick="dismissFlashToast(this.parentElement)" style="background: none; border: none; color: inherit; opacity: 0.7; cursor: pointer; font-size: 0.9rem; padding: 2px 4px;" aria-label="Close">
+                                        <i class="fa-solid fa-xmark"></i>
+                                    </button>
                                 </div>
                             {% endfor %}
                         </div>
+                        <style>
+                            @keyframes flashSlideIn {
+                                from { opacity: 0; transform: translateX(24px) scale(0.97); }
+                                to { opacity: 1; transform: translateX(0) scale(1); }
+                            }
+                        </style>
+                        <script>
+                            function dismissFlashToast(el) {
+                                if (!el) return;
+                                el.style.opacity = '0';
+                                el.style.transform = 'translateX(24px)';
+                                setTimeout(() => el.remove(), 300);
+                            }
+                            setTimeout(() => {
+                                document.querySelectorAll('#flashToastContainer .flash-toast-item').forEach(dismissFlashToast);
+                            }, 3500);
+                        </script>
                     {% endif %}
                 {% endwith %}
 
