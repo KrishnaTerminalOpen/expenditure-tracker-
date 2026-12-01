@@ -890,9 +890,9 @@
                 // Instantly bump Total Expenses
                 bumpCounter(dashTotal, amountVal);
 
-                // Instantly bump Today's Expenses if date is today (or default)
+                // Instantly bump Today's Expenses if date is today in Asia/Kolkata (or default)
                 const dashToday = document.getElementById('dashTodaysExpenses');
-                const todayStr = new Date().toISOString().slice(0, 10);
+                const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
                 if (dashToday && (!rawDate || rawDate.startsWith(todayStr))) {
                     bumpCounter(dashToday, amountVal);
                 }
@@ -1127,8 +1127,10 @@
                         }
                     }
                 }
-                // Only if the dashboard was in zero-data onboarding state, reload so the full metric cards grid renders
-                if (window.location.pathname.includes('/dashboard') && !document.getElementById('dashTotalExpenses')) {
+                // Refetch authoritative dashboard summary so cards, Highest Category, donut & legend stay 100% in sync
+                if (typeof window.refreshDashboardSummary === 'function' && document.getElementById('dashTotalExpenses')) {
+                    window.refreshDashboardSummary();
+                } else if (window.location.pathname.includes('/dashboard') && !document.getElementById('dashTotalExpenses')) {
                     window.location.reload();
                 }
             })
@@ -1141,6 +1143,109 @@
 
             return false;
         }
+
+        window.refreshDashboardSummary = function() {
+            const dashTotal = document.getElementById('dashTotalExpenses');
+            if (!dashTotal) return;
+            fetch('{{ url_for("api_dashboard_summary") }}', { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null)
+                .then(s => {
+                    if (!s) return;
+                    const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-IN');
+
+                    dashTotal.setAttribute('data-target', s.total_expenses);
+                    dashTotal.textContent = fmt(s.total_expenses);
+
+                    const dashToday = document.getElementById('dashTodaysExpenses');
+                    if (dashToday) {
+                        dashToday.setAttribute('data-target', s.todays_expenses);
+                        dashToday.textContent = fmt(s.todays_expenses);
+                    }
+
+                    const dashBudget = document.getElementById('dashRemainingBudget');
+                    if (dashBudget) {
+                        dashBudget.setAttribute('data-target', s.remaining_budget);
+                        dashBudget.textContent = fmt(s.remaining_budget);
+                    }
+
+                    const dashBudgetSub = document.getElementById('dashBudgetUsedSub');
+                    if (dashBudgetSub && s.monthly_budget > 0) {
+                        const subSpan = dashBudgetSub.querySelector('span');
+                        if (subSpan) {
+                            subSpan.textContent = `${s.budget_used_pct}% of ₹${fmt(s.monthly_budget)} used`;
+                        }
+                    }
+
+                    const dashTxn = document.getElementById('dashTxnCount');
+                    if (dashTxn) {
+                        dashTxn.setAttribute('data-count', s.txn_count);
+                        dashTxn.textContent = `${s.txn_count} recorded entries`;
+                    }
+
+                    const highCat = document.getElementById('dashHighestCategory');
+                    if (highCat) highCat.textContent = s.highest_category;
+                    const highAmt = document.getElementById('dashHighestCategoryAmt');
+                    if (highAmt) {
+                        highAmt.setAttribute('data-target', s.highest_category_amount);
+                        highAmt.textContent = fmt(s.highest_category_amount);
+                    }
+                    const highPct = document.getElementById('dashHighestCategoryPct');
+                    if (highPct) highPct.textContent = s.highest_category_pct;
+
+                    const donutTotal = document.getElementById('dashDonutTotal');
+                    if (donutTotal) donutTotal.textContent = `₹${fmt(s.total_expenses)}`;
+
+                    const donutLegend = document.getElementById('dashDonutLegend');
+                    if (donutLegend && Array.isArray(s.categories)) {
+                        if (s.categories.length === 0) {
+                            donutLegend.innerHTML = '<div style="color: var(--text-dim); font-size: 0.78rem; text-align: center; padding: 20px 0;">No category data yet</div>';
+                        } else {
+                            const catClassMap = {
+                                'Food & Dining': 'cat-food',
+                                'Travel & Transport': 'cat-travel',
+                                'Shopping': 'cat-shopping',
+                                'Bills & Utilities': 'cat-bills',
+                                'Entertainment': 'cat-entertainment',
+                                'Healthcare': 'cat-healthcare',
+                                'Education': 'cat-education'
+                            };
+                            donutLegend.innerHTML = s.categories.slice(0, 6).map(c => {
+                                const cls = catClassMap[c.category] || 'cat-others';
+                                return `<div style="display: flex; justify-content: space-between; align-items: center;">
+                                    <span style="display: flex; align-items: center; gap: 6px;">
+                                        <span class="badge-dot-cat ${cls}"></span>
+                                        ${escapeHtml(c.category)}
+                                    </span>
+                                    <strong style="color: var(--text-main);">${c.percentage}%</strong>
+                                </div>`;
+                            }).join('');
+                        }
+                    }
+
+                    if (window.categoryDonutChartInstance) {
+                        const chart = window.categoryDonutChartInstance;
+                        const pal = ['#f97316', '#ec4899', '#3b82f6', '#10b981', '#8b5cf6', '#64748b', '#6366f1', '#ef4444'];
+                        if (s.cat_labels && s.cat_labels.length > 0) {
+                            chart.data.labels = s.cat_labels;
+                            chart.data.datasets[0].data = s.cat_values;
+                            chart.data.datasets[0].backgroundColor = s.cat_labels.map((_, i) => pal[i % pal.length]);
+                        } else {
+                            chart.data.labels = ['No data'];
+                            chart.data.datasets[0].data = [1];
+                            chart.data.datasets[0].backgroundColor = ['#334155'];
+                        }
+                        chart.update('none');
+                    }
+
+                    if (window.monthlyTrendChartInstance && s.trend_labels) {
+                        const tChart = window.monthlyTrendChartInstance;
+                        tChart.data.labels = s.trend_labels;
+                        tChart.data.datasets[0].data = s.trend_values;
+                        tChart.update('none');
+                    }
+                })
+                .catch(() => {});
+        };
 
         function closeModal(id) {
             if (id === 'compulsoryBudgetModal') return; // Cannot close compulsory budget setup

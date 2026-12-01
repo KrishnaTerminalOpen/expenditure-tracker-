@@ -135,7 +135,7 @@
         </div>
         <div id="dashHighestCategory" class="kpi-value" style="font-size: 1.35rem;">{{ highest_category }}</div>
         <div class="kpi-sub" style="color: #fdba74;">
-            <span>₹ <span id="dashHighestCategoryAmt" class="count-up" data-target="{{ highest_category_amount }}">0</span> ({{ ((highest_category_amount / (total_expenses if total_expenses > 0 else 1)) * 100)|round|int }}%)</span>
+            <span id="dashHighestCategorySub">₹ <span id="dashHighestCategoryAmt" class="count-up" data-target="{{ highest_category_amount }}">0</span> (<span id="dashHighestCategoryPct">{{ highest_category_pct }}</span>%)</span>
         </div>
     </div>
 </div>
@@ -255,10 +255,10 @@
                 <canvas id="categoryDonutChart"></canvas>
                 <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: none;">
                     <span style="font-size: 0.7rem; color: var(--text-dim); display: block;">Total</span>
-                    <strong style="font-size: 0.85rem; color: var(--text-main);">₹{{ "{:,.0f}".format(total_expenses) }}</strong>
+                    <strong id="dashDonutTotal" style="font-size: 0.85rem; color: var(--text-main);">₹{{ "{:,.0f}".format(total_expenses) }}</strong>
                 </div>
             </div>
-            <div style="flex: 1; display: flex; flex-direction: column; gap: 8px; font-size: 0.78rem;">
+            <div id="dashDonutLegend" style="flex: 1; display: flex; flex-direction: column; gap: 8px; font-size: 0.78rem;">
                 {% for cat in cat_breakdown[:6] %}
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                     <span style="display: flex; align-items: center; gap: 6px;">
@@ -266,7 +266,7 @@
                         {{ cat.category }}
                     </span>
                     <strong style="color: var(--text-main);">
-                        {{ ((cat.total / (total_expenses if total_expenses > 0 else 1)) * 100)|round|int }}%
+                        {{ cat.percentage }}%
                     </strong>
                 </div>
                 {% else %}

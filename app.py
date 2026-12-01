@@ -59,6 +59,15 @@ from subscription_service import (
     process_user_subscriptions,
     compute_next_due_date,
 )
+from period_summary import (
+    DEFAULT_TIMEZONE,
+    get_user_today,
+    get_user_now,
+    get_month_bounds,
+    get_previous_month_bounds,
+    get_period_summary,
+    to_utc_timestamp_str,
+)
 advance_subscription_due_date = advance_one_cycle
 
 # Load environment variables from .env file
@@ -1454,79 +1463,105 @@ def dashboard():
         )
 
     conn = get_db()
+    dash_context = _build_dashboard_context(conn, user)
+    conn.close()
+    _DASHBOARD_CACHE[uid] = (dash_context, now + 30)
 
-    today_str = date.today().strftime('%Y-%m-%d')
-    stats_row = conn.execute("""
-        SELECT 
-            COUNT(*),
-            COALESCE(SUM(amount), 0),
-            COALESCE(SUM(CASE WHEN expense_date LIKE ? THEN amount ELSE 0 END), 0)
-        FROM expenses 
-        WHERE user_id = ?
-    """, (f"{today_str}%", uid)).fetchone()
+    return render_template(
+        'dashboard.html',
+        user=user,
+        current_page='dashboard',
+        **dash_context
+    )
 
-    txn_count = stats_row[0] or 0
-    total_expenses = float(stats_row[1] or 0.0)
-    todays_expenses = float(stats_row[2] or 0.0)
 
-    # Monthly budget and remaining
+@app.route('/api/dashboard/summary')
+@login_required
+def api_dashboard_summary():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+    uid = user['id']
+    conn = get_db()
+    today = get_user_today(DEFAULT_TIMEZONE)
+    month_start, month_end = get_month_bounds(today)
+    summary = get_period_summary(conn, uid, month_start, month_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
+    conn.close()
+
+    monthly_budget = float(user['monthly_budget'] or 0.0)
+    total_expenses = summary['total_spent']
+    remaining_budget = max(0.0, monthly_budget - total_expenses) if monthly_budget > 0 else 0.0
+    budget_used_pct = round((total_expenses / monthly_budget) * 100) if monthly_budget > 0 else 0
+
+    return jsonify({
+        "total_expenses": total_expenses,
+        "todays_expenses": summary['spent_today'],
+        "monthly_budget": monthly_budget,
+        "remaining_budget": remaining_budget,
+        "budget_used_pct": budget_used_pct,
+        "txn_count": summary['count'],
+        "highest_category": summary['highest_category'],
+        "highest_category_amount": summary['highest_category_amount'],
+        "highest_category_pct": summary['highest_category_pct'],
+        "categories": summary['categories'],
+        "cat_labels": summary['cat_labels'],
+        "cat_values": summary['cat_values'],
+        "cat_percentages": summary['cat_percentages'],
+        "trend_labels": [d['label'] for d in summary['daily_totals']],
+        "trend_values": [d['total'] for d in summary['daily_totals']],
+        "today_str": summary['today_str'],
+    })
+
+
+def _build_dashboard_context(conn, user):
+    uid = user['id']
+    today = get_user_today(DEFAULT_TIMEZONE)
+    month_start, month_end = get_month_bounds(today)
+    summary = get_period_summary(conn, uid, month_start, month_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
+
+    txn_count = summary['count']
+    total_expenses = summary['total_spent']
+    todays_expenses = summary['spent_today']
+
+    # Monthly budget and remaining (same current calendar month range)
     monthly_budget = float(user['monthly_budget'] or 0.0)
     remaining_budget = max(0.0, monthly_budget - total_expenses) if monthly_budget > 0 else 0.0
 
-    if txn_count > 0:
-        # Category breakdown for donut chart & highest category in one query
-        cat_breakdown = conn.execute("""
-            SELECT category, SUM(amount) as total
-            FROM expenses
-            WHERE user_id = ?
-            GROUP BY category
-            ORDER BY total DESC
-        """, (uid,)).fetchall()
-        highest_category = cat_breakdown[0]['category'] if cat_breakdown else "No Expenses Yet"
-        highest_category_amount = cat_breakdown[0]['total'] if cat_breakdown else 0.0
+    cat_breakdown = summary['categories']
+    highest_category = summary['highest_category']
+    highest_category_amount = summary['highest_category_amount']
+    highest_category_pct = summary['highest_category_pct']
 
-        # Monthly Trend
-        trend_rows = conn.execute("""
-            SELECT SUBSTR(expense_date, 1, 10) as edate, SUM(amount) as day_total
-            FROM expenses
-            WHERE user_id = ?
-            GROUP BY edate
-            ORDER BY edate ASC
-        """, (uid,)).fetchall()
-    else:
-        cat_breakdown = []
-        highest_category = "No Expenses Yet"
-        highest_category_amount = 0.0
-        trend_rows = []
+    cat_labels = summary['cat_labels']
+    cat_values = summary['cat_values']
+    cat_percentages = summary['cat_percentages']
 
-    cat_labels = [r['category'] for r in cat_breakdown]
-    cat_values = [r['total'] for r in cat_breakdown]
-    cat_percentages = []
-    if total_expenses > 0:
-        for r in cat_breakdown:
-            cat_percentages.append(round((r['total'] / total_expenses) * 100))
+    trend_labels = [d['label'] for d in summary['daily_totals']]
+    trend_values = [d['total'] for d in summary['daily_totals']]
 
-    trend_labels = [r['edate'][-5:] for r in trend_rows]
-    trend_values = [r['day_total'] for r in trend_rows]
+    recent_txns = summary['recent_txns'][:5]
 
-    # Recent Transactions (last 5)
-    recent_txns = conn.execute("""
-        SELECT * FROM expenses
-        WHERE user_id = ?
-        ORDER BY expense_date DESC, id DESC
-        LIMIT 5
-    """, (uid,)).fetchall()
-
-    # Budget Progress items (categories with explicit user limits and spent)
-    cat_budgets = conn.execute("""
-        SELECT c.name, c.budget_limit, COALESCE(SUM(e.amount), 0) as spent, c.color
-        FROM categories c
-        LEFT JOIN expenses e ON e.category = c.name AND e.user_id = c.user_id
-        WHERE c.user_id = ? AND c.budget_limit > 0
-        GROUP BY c.id
-        ORDER BY c.budget_limit DESC
+    # Budget Progress items (categories with explicit user limits, using current month spent from summary)
+    cat_rows = conn.execute("""
+        SELECT id, name, budget_limit, color
+        FROM categories
+        WHERE user_id = ? AND budget_limit > 0
+        ORDER BY budget_limit DESC
         LIMIT 4
     """, (uid,)).fetchall()
+    cat_budgets = []
+    for c in cat_rows:
+        limit_val = float(c['budget_limit'] or 0.0)
+        spent_val = float(summary['cat_map'].get(c['name'], 0.0))
+        pct_val = round((spent_val / limit_val) * 100) if limit_val > 0 else 0
+        cat_budgets.append({
+            'name': c['name'],
+            'budget_limit': limit_val,
+            'limit': limit_val,
+            'spent': spent_val,
+            'pct': pct_val,
+            'color': c['color'],
+        })
 
     # Spending Insights
     unread_insights = conn.execute("""
@@ -1568,7 +1603,6 @@ def dashboard():
 
     # Predictive Financial Runway & Velocity (Day-of-Week Forecast with <30d fallback)
     import calendar
-    today = date.today()
     ninety_days_ago = (today - timedelta(days=90)).strftime('%Y-%m-%d')
     hist_exp_rows = conn.execute(
         "SELECT expense_date, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
@@ -1662,15 +1696,11 @@ def dashboard():
     # Weekly buckets for Dashboard "Spending this month" Daily/Weekly toggle
     weekly_labels = ["Week 1", "Week 2", "Week 3", "Week 4+"]
     weekly_values = [0.0, 0.0, 0.0, 0.0]
-    curr_m_exps = conn.execute(
-        "SELECT SUBSTR(expense_date, 9, 2) AS d_day, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?",
-        (uid, curr_month_str)
-    ).fetchall()
-    for r in curr_m_exps:
+    for d_item in summary['daily_totals']:
         try:
-            d_num = int(r['d_day'])
+            d_num = int(d_item['day_num'])
             idx = 0 if d_num <= 7 else (1 if d_num <= 14 else (2 if d_num <= 21 else 3))
-            weekly_values[idx] += float(r['amount'] or 0.0)
+            weekly_values[idx] += float(d_item['total'] or 0.0)
         except (ValueError, TypeError):
             pass
     weekly_values = [round(v, 2) for v in weekly_values]
@@ -1725,9 +1755,7 @@ def dashboard():
                 "url": url_for('budget')
             })
 
-    conn.close()
-
-    dash_context = {
+    return {
         'total_expenses': total_expenses,
         'todays_expenses': todays_expenses,
         'monthly_budget': monthly_budget,
@@ -1735,6 +1763,7 @@ def dashboard():
         'budget_used_pct': budget_used_pct,
         'highest_category': highest_category,
         'highest_category_amount': highest_category_amount,
+        'highest_category_pct': highest_category_pct,
         'trend_labels': trend_labels,
         'trend_values': trend_values,
         'cat_labels': cat_labels,
@@ -1779,14 +1808,6 @@ def dashboard():
         'chart_income_data': chart_income_data,
         'chart_expense_data': chart_expense_data
     }
-    _DASHBOARD_CACHE[uid] = (dash_context, now + 30)
-
-    return render_template(
-        'dashboard.html',
-        user=user,
-        current_page='dashboard',
-        **dash_context
-    )
 
 # ==========================================
 # MODULE 3: EXPENSE MANAGEMENT
@@ -1924,11 +1945,8 @@ def add_expense():
         amount = 0.0
     category = request.form.get('category', 'Others').strip()
     payment_method = request.form.get('payment_method', 'UPI').strip()
-    date_val = request.form.get('expense_date', datetime.now().strftime('%Y-%m-%d %H:%M:%S')).strip()
+    date_val = to_utc_timestamp_str(request.form.get('expense_date', '').strip(), tz_name=DEFAULT_TIMEZONE)
     notes = request.form.get('notes', '').strip()
-
-    if len(date_val) == 10:
-        date_val += " " + datetime.now().strftime('%H:%M:%S')
 
     conn = get_db()
 
@@ -1971,21 +1989,22 @@ def add_expense():
     if account_id:
         sync_account_balance(account_id, conn)
 
-    # Check category budget alert (optimized single query)
+    # Check category budget alert (current calendar month in user's timezone)
     try:
         row = conn.execute("""
-            SELECT c.budget_limit, (SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND category = ?) as spent
-            FROM categories c
-            WHERE c.user_id = ? AND c.name = ?
-        """, (user['id'], category, user['id'], category)).fetchone()
+            SELECT budget_limit FROM categories WHERE user_id = ? AND name = ?
+        """, (user['id'], category)).fetchone()
         if row and row['budget_limit'] and float(row['budget_limit']) > 0:
             limit = float(row['budget_limit'])
-            spent = float(row['spent'] or 0.0)
+            today_ist = get_user_today(DEFAULT_TIMEZONE)
+            m_start, m_end = get_month_bounds(today_ist)
+            m_summary = get_period_summary(conn, user['id'], m_start, m_end, tz_name=DEFAULT_TIMEZONE, today_date=today_ist)
+            spent = float(m_summary['cat_map'].get(category, 0.0))
             if spent >= 0.8 * limit:
                 conn.execute("""
                     INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
                     VALUES (?, ?, ?, 'warning', 0, ?)
-                """, (user['id'], f"Budget Alert: {category}", f"You have reached {int((spent/limit)*100)}% of your {category} budget. Remaining: ₹{max(0, limit-spent):.0f}.", datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+                """, (user['id'], f"Budget Alert: {category}", f"You have reached {int((spent/limit)*100)}% of your {category} budget. Remaining: ₹{max(0, limit-spent):.0f}.", get_user_now(DEFAULT_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')))
                 conn.commit()
     except Exception as e:
         print(f"Alert check note: {e}")
@@ -2264,25 +2283,26 @@ def budget():
         return resp
 
     overall_budget = float(user['monthly_budget'] or 0.0)
+    today = get_user_today(DEFAULT_TIMEZONE)
+    month_start, month_end = get_month_bounds(today)
+    summary = get_period_summary(conn, uid, month_start, month_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
 
-    # Category budgets list & total spent in a single query
-    cat_budgets = conn.execute("""
-        SELECT c.*, COALESCE(SUM(e.amount), 0) as spent
-        FROM categories c
-        LEFT JOIN expenses e ON e.category = c.name AND e.user_id = c.user_id
-        WHERE c.user_id = ?
-        GROUP BY c.id
-        ORDER BY c.budget_limit DESC, c.name ASC
+    # Category budgets list using current calendar month spent from shared summary
+    cat_rows = conn.execute("""
+        SELECT *
+        FROM categories
+        WHERE user_id = ?
+        ORDER BY budget_limit DESC, name ASC
     """, (uid,)).fetchall()
 
-    total_spent = sum(float(cb['spent'] or 0.0) for cb in cat_budgets)
+    total_spent = summary['total_spent']
     remaining = max(0.0, overall_budget - total_spent) if overall_budget > 0 else 0.0
     overall_percent = min(100, round((total_spent / overall_budget) * 100)) if overall_budget > 0 else 0
 
     budget_items = []
-    for cb in cat_budgets:
+    for cb in cat_rows:
         limit = float(cb['budget_limit'] or 0.0)
-        spent = float(cb['spent'] or 0.0)
+        spent = float(summary['cat_map'].get(cb['name'], 0.0))
         if limit > 0:
             pct = min(100, round((spent / limit) * 100))
             if spent > limit:
@@ -2339,84 +2359,85 @@ def analytics():
     uid = user['id']
 
     period = request.args.get('period', 'This Month')
-    now = datetime.now()
-    curr_year_str = now.strftime('%Y')
-    curr_month_str = now.strftime('%Y-%m')
-    curr_month_name = now.strftime('%B')
+    today_dt = get_user_today(DEFAULT_TIMEZONE)
+    curr_month_start, curr_month_end = get_month_bounds(today_dt)
+    prev_month_start, prev_month_end = get_previous_month_bounds(today_dt)
 
     if period == 'This Year':
-        date_filter = "SUBSTR(expense_date, 1, 4) = ?"
-        date_params = [curr_year_str]
-        period_month_name = f"{curr_year_str} (Yearly)"
+        start_d = date(today_dt.year, 1, 1)
+        end_d = date(today_dt.year, 12, 31)
+        period_month_name = f"{today_dt.year} (Yearly)"
     elif period == 'Custom':
-        date_filter = "1=1"
-        date_params = []
+        start_d = None
+        end_d = None
         period_month_name = "All Time"
     else:  # 'This Month' default
-        date_filter = "SUBSTR(expense_date, 1, 7) = ?"
-        date_params = [curr_month_str]
-        period_month_name = curr_month_name
+        start_d = curr_month_start
+        end_d = curr_month_end
+        period_month_name = today_dt.strftime('%B')
 
-    summary_sql = f"""
-        SELECT COALESCE(SUM(amount), 0), COUNT(*), COUNT(DISTINCT SUBSTR(expense_date, 1, 10))
-        FROM expenses WHERE user_id = ? AND {date_filter}
-    """
-    summary_row = conn.execute(summary_sql, [uid] + date_params).fetchone()
-    total_expenses = float(summary_row[0] or 0.0)
-    total_txns = summary_row[1] or 0
-    distinct_days = summary_row[2] or 1
-    avg_daily = total_expenses / max(1, distinct_days)
+    summary = get_period_summary(conn, uid, start_d, end_d, tz_name=DEFAULT_TIMEZONE, today_date=today_dt)
+    total_expenses = summary['total_spent']
+    total_txns = summary['count']
+    avg_daily = summary['avg_daily']
 
-    # Categories Breakdown
-    cat_sql = f"""
-        SELECT category, SUM(amount) as cat_sum, COUNT(id) as count
-        FROM expenses
-        WHERE user_id = ? AND {date_filter}
-        GROUP BY category
-        ORDER BY cat_sum DESC
-    """
-    cat_breakdown = conn.execute(cat_sql, [uid] + date_params).fetchall()
+    cat_breakdown = [
+        {'category': c['category'], 'cat_sum': c['total'], 'count': c['count']}
+        for c in summary['categories']
+    ]
+    cat_labels = summary['cat_labels']
+    cat_values = summary['cat_values']
+    cat_pcts = summary['cat_percentages']
 
-    cat_labels = [r['category'] for r in cat_breakdown]
-    cat_values = [r['cat_sum'] for r in cat_breakdown]
-    cat_pcts = [round((r['cat_sum'] / max(1, total_expenses)) * 100) for r in cat_breakdown]
-
-    # Daily Expenses Histogram (Days 1 to 31)
-    daily_sql = f"""
-        SELECT SUBSTR(expense_date, 9, 2) as day_num, SUM(amount) as day_sum
-        FROM expenses
-        WHERE user_id = ? AND {date_filter}
-        GROUP BY day_num
-        ORDER BY day_num ASC
-    """
-    daily_rows = conn.execute(daily_sql, [uid] + date_params).fetchall()
-
-    daily_dict = {f"{int(r['day_num']):02d}": r['day_sum'] for r in daily_rows}
+    daily_dict = {d['day_num']: d['total'] for d in summary['daily_totals']}
     daily_labels = [f"{d:02d}" for d in range(1, 32)]
     daily_values = [daily_dict.get(f"{d:02d}", 0) for d in range(1, 32)]
 
-    # Monthly Trend Line
-    trend_sql = f"""
-        SELECT SUBSTR(expense_date, 1, 10) as edate, SUM(amount) as total
-        FROM expenses
-        WHERE user_id = ? AND {date_filter}
-        GROUP BY edate
-        ORDER BY edate ASC
-    """
-    trend_rows = conn.execute(trend_sql, [uid] + date_params).fetchall()
-    month_abbr = now.strftime('%b')
-    trend_labels = [r['edate'][-5:] for r in trend_rows] or [f"01 {month_abbr}", f"15 {month_abbr}", f"30 {month_abbr}"]
-    trend_values = [r['total'] for r in trend_rows] or [0, 0, 0]
+    month_abbr = today_dt.strftime('%b')
+    trend_labels = [d['label'] for d in summary['daily_totals']] or [f"01 {month_abbr}", f"15 {month_abbr}", f"30 {month_abbr}"]
+    trend_values = [d['total'] for d in summary['daily_totals']] or [0, 0, 0]
+
+    # Month-over-Month comparison against previous calendar month (shows '-' when previous month has no data)
+    curr_m_summary = summary if (start_d == curr_month_start and end_d == curr_month_end) else get_period_summary(
+        conn, uid, curr_month_start, curr_month_end, tz_name=DEFAULT_TIMEZONE, today_date=today_dt
+    )
+    prev_m_summary = get_period_summary(conn, uid, prev_month_start, prev_month_end, tz_name=DEFAULT_TIMEZONE, today_date=today_dt)
+
+    if prev_m_summary['count'] == 0:
+        spent_mom_text = "-"
+        spent_mom_dir = "neutral"
+        avg_mom_text = "-"
+        avg_mom_dir = "neutral"
+        txn_mom_text = "-"
+        txn_mom_dir = "neutral"
+    else:
+        if prev_m_summary['total_spent'] > 0:
+            s_pct = round(((curr_m_summary['total_spent'] - prev_m_summary['total_spent']) / prev_m_summary['total_spent']) * 100)
+            spent_mom_dir = "up" if s_pct >= 0 else "down"
+            spent_mom_text = f"{abs(s_pct)}% from last month"
+        else:
+            spent_mom_text = "-"
+            spent_mom_dir = "neutral"
+
+        if prev_m_summary['avg_daily'] > 0:
+            a_pct = round(((curr_m_summary['avg_daily'] - prev_m_summary['avg_daily']) / prev_m_summary['avg_daily']) * 100)
+            avg_mom_dir = "up" if a_pct >= 0 else "down"
+            avg_mom_text = f"{abs(a_pct)}% from last month"
+        else:
+            avg_mom_text = "-"
+            avg_mom_dir = "neutral"
+
+        t_diff = curr_m_summary['count'] - prev_m_summary['count']
+        txn_mom_dir = "up" if t_diff >= 0 else "down"
+        txn_mom_text = f"{abs(t_diff)} from last month"
 
     # Relocated from Dashboard: AI Month-End Forecast & 6-Month Income vs Expenses
-    today_dt = date.today()
     ninety_days_ago = (today_dt - timedelta(days=90)).strftime('%Y-%m-%d')
     hist_exp_rows = conn.execute(
         "SELECT expense_date, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
         (uid, ninety_days_ago)
     ).fetchall()
-    curr_m_prefix = today_dt.strftime('%Y-%m')
-    curr_m_spent = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, curr_m_prefix)).fetchone()[0] or 0.0)
+    curr_m_spent = curr_m_summary['total_spent']
     monthly_budget = float(user['monthly_budget'] or 0.0)
     forecast_res = compute_month_end_forecast(
         [(r['expense_date'], r['amount']) for r in hist_exp_rows],
@@ -2477,7 +2498,13 @@ def analytics():
         forecast=forecast_res,
         chart_months=chart_months,
         chart_income_data=chart_income_data,
-        chart_expense_data=chart_expense_data
+        chart_expense_data=chart_expense_data,
+        spent_mom_text=spent_mom_text,
+        spent_mom_dir=spent_mom_dir,
+        avg_mom_text=avg_mom_text,
+        avg_mom_dir=avg_mom_dir,
+        txn_mom_text=txn_mom_text,
+        txn_mom_dir=txn_mom_dir,
     )
 
 # ==========================================
@@ -2493,9 +2520,12 @@ def generate_rule_based_insights(uid, conn):
       4. Weekend vs weekday spending pattern
       5. Subscription renewals this week
     """
-    now = datetime.now()
-    curr_month = now.strftime('%Y-%m')
-    now_str = now.strftime('%Y-%m-%d %H:%M:%S')
+    today = get_user_today(DEFAULT_TIMEZONE)
+    now_str = get_user_now(DEFAULT_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')
+    curr_start, curr_end = get_month_bounds(today)
+    prev_start, prev_end = get_previous_month_bounds(today)
+    curr_summary = get_period_summary(conn, uid, curr_start, curr_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
+    prev_summary = get_period_summary(conn, uid, prev_start, prev_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
 
     def upsert_insight(title, message, itype):
         existing = conn.execute(
@@ -2513,18 +2543,16 @@ def generate_rule_based_insights(uid, conn):
                 (uid, title, message, itype, now_str)
             )
 
-    # 1. Category over 80% of budget
+    # 1. Category over 80% of budget (using current calendar month spent from shared summary)
     cat_budgets = conn.execute("""
-        SELECT c.name, c.budget_limit, COALESCE(SUM(e.amount), 0.0) as spent
-        FROM categories c
-        LEFT JOIN expenses e ON e.category = c.name AND e.user_id = c.user_id AND SUBSTR(e.expense_date, 1, 7) = ?
-        WHERE c.user_id = ? AND c.budget_limit > 0
-        GROUP BY c.id
-    """, (curr_month, uid)).fetchall()
+        SELECT name, budget_limit
+        FROM categories
+        WHERE user_id = ? AND budget_limit > 0
+    """, (uid,)).fetchall()
 
     for cb in cat_budgets:
         limit = float(cb['budget_limit'] or 0.0)
-        spent = float(cb['spent'] or 0.0)
+        spent = float(curr_summary['cat_map'].get(cb['name'], 0.0))
         if limit > 0:
             pct = int(round((spent / limit) * 100))
             if pct >= 80:
@@ -2535,26 +2563,12 @@ def generate_rule_based_insights(uid, conn):
                 )
 
     # 2. Top category share
-    top_cat = conn.execute("""
-        SELECT category, SUM(amount) as cat_sum
-        FROM expenses
-        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
-        GROUP BY category
-        ORDER BY cat_sum DESC
-        LIMIT 1
-    """, (uid, curr_month)).fetchone()
-
-    total_curr = conn.execute("""
-        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
-        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
-    """, (uid, curr_month)).fetchone()[0] or 0.0
-
-    if top_cat and total_curr > 0:
-        c_spent = float(top_cat['cat_sum'] or 0.0)
-        c_pct = int(round((c_spent / total_curr) * 100))
+    total_curr = curr_summary['total_spent']
+    if curr_summary['categories'] and total_curr > 0:
+        top_c = curr_summary['categories'][0]
         upsert_insight(
-            f"Top Category Share: {top_cat['category']}",
-            f"{top_cat['category']} is your primary spending driver this month, accounting for {c_pct}% (₹{c_spent:,.0f}) of total ₹{total_curr:,.0f} spend.",
+            f"Top Category Share: {top_c['category']}",
+            f"{top_c['category']} is your primary spending driver this month, accounting for {top_c['percentage']}% (₹{top_c['total']:,.0f}) of total ₹{total_curr:,.0f} spend.",
             "stat"
         )
     elif total_curr == 0:
@@ -2565,14 +2579,7 @@ def generate_rule_based_insights(uid, conn):
         )
 
     # 3. Spending vs last month
-    first_of_curr = date(now.year, now.month, 1)
-    last_month_date = first_of_curr - timedelta(days=1)
-    last_month_str = last_month_date.strftime('%Y-%m')
-
-    total_last = conn.execute("""
-        SELECT COALESCE(SUM(amount), 0.0) FROM expenses
-        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
-    """, (uid, last_month_str)).fetchone()[0] or 0.0
+    total_last = prev_summary['total_spent']
 
     if total_last > 0:
         diff = total_curr - total_last

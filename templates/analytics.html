@@ -38,9 +38,9 @@
             </div>
         </div>
         <div class="kpi-value">₹ {{ "{:,.0f}".format(total_expenses) }}</div>
-        <div class="kpi-sub negative">
-            <i class="fa-solid fa-arrow-trend-up"></i>
-            <span>12% from last month</span>
+        <div class="kpi-sub {{ 'negative' if spent_mom_dir == 'up' else ('positive' if spent_mom_dir == 'down' else '') }}">
+            {% if spent_mom_text != '-' %}<i class="fa-solid fa-arrow-trend-{{ 'up' if spent_mom_dir == 'up' else 'down' }}"></i>{% endif %}
+            <span>{{ spent_mom_text }}</span>
         </div>
     </div>
 
@@ -52,9 +52,9 @@
             </div>
         </div>
         <div class="kpi-value">₹ {{ "{:,.0f}".format(avg_daily) }}</div>
-        <div class="kpi-sub positive">
-            <i class="fa-solid fa-arrow-trend-down"></i>
-            <span>8% from last month</span>
+        <div class="kpi-sub {{ 'negative' if avg_mom_dir == 'up' else ('positive' if avg_mom_dir == 'down' else '') }}">
+            {% if avg_mom_text != '-' %}<i class="fa-solid fa-arrow-trend-{{ 'up' if avg_mom_dir == 'up' else 'down' }}"></i>{% endif %}
+            <span>{{ avg_mom_text }}</span>
         </div>
     </div>
 
@@ -66,9 +66,9 @@
             </div>
         </div>
         <div class="kpi-value">{{ total_txns }}</div>
-        <div class="kpi-sub positive">
-            <i class="fa-solid fa-arrow-trend-up"></i>
-            <span>5 from last month</span>
+        <div class="kpi-sub {{ 'positive' if txn_mom_dir == 'up' else ('negative' if txn_mom_dir == 'down' else '') }}">
+            {% if txn_mom_text != '-' %}<i class="fa-solid fa-arrow-trend-{{ 'up' if txn_mom_dir == 'up' else 'down' }}"></i>{% endif %}
+            <span>{{ txn_mom_text }}</span>
         </div>
     </div>
 </div>
