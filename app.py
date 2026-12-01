@@ -1719,6 +1719,72 @@ def dashboard():
         chart_income_data.append(round(inc_m, 2))
         chart_expense_data.append(round(exp_m, 2))
 
+    # Weekly buckets for Dashboard "Spending this month" Daily/Weekly toggle
+    weekly_labels = ["Week 1", "Week 2", "Week 3", "Week 4+"]
+    weekly_values = [0.0, 0.0, 0.0, 0.0]
+    curr_m_exps = conn.execute(
+        "SELECT SUBSTR(expense_date, 9, 2) AS d_day, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?",
+        (uid, curr_month_str)
+    ).fetchall()
+    for r in curr_m_exps:
+        try:
+            d_num = int(r['d_day'])
+            idx = 0 if d_num <= 7 else (1 if d_num <= 14 else (2 if d_num <= 21 else 3))
+            weekly_values[idx] += float(r['amount'] or 0.0)
+        except (ValueError, TypeError):
+            pass
+    weekly_values = [round(v, 2) for v in weekly_values]
+
+    # Budget used %
+    budget_used_pct = round((total_expenses / monthly_budget) * 100) if monthly_budget > 0 else 0
+
+    # Prioritized "Heads up" items (max 2):
+    # 1. overdue subscription > 2. budget overrun risk > 3. unusual or duplicate charge > 4. category near its limit
+    heads_up_items = []
+    if next_due_sub and next_due_sub.get('due_status') == 'overdue':
+        heads_up_items.append({
+            "icon": "fa-solid fa-triangle-exclamation",
+            "color": "#ef4444",
+            "text": f"{next_due_sub['name']} subscription is overdue by {abs(next_due_sub['days_until'])} day(s) (₹{next_due_sub['amount']:,.0f}).",
+            "link_text": "Subscriptions",
+            "url": url_for('subscriptions')
+        })
+
+    if len(heads_up_items) < 2 and exceed_warning:
+        heads_up_items.append({
+            "icon": "fa-solid fa-gauge-high",
+            "color": "#f97316",
+            "text": f"{exceed_warning} based on your current spending pace.",
+            "link_text": "Analytics",
+            "url": url_for('analytics')
+        })
+
+    if len(heads_up_items) < 2:
+        anom_rows = conn.execute(
+            "SELECT title, amount, category, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ? ORDER BY expense_date DESC",
+            (uid, ninety_days_ago)
+        ).fetchall()
+        anomalies = detect_spending_anomalies(anom_rows, today_date=today)
+        if anomalies:
+            heads_up_items.append({
+                "icon": "fa-solid fa-bolt",
+                "color": "#f59e0b",
+                "text": anomalies[0]['message'],
+                "link_text": "Insights",
+                "url": url_for('insights')
+            })
+
+    if len(heads_up_items) < 2:
+        near_cat = next((cb for cb in cat_budgets if cb.get('limit', 0) > 0 and cb.get('pct', 0) >= 80), None)
+        if near_cat:
+            heads_up_items.append({
+                "icon": "fa-solid fa-chart-pie",
+                "color": "#fb923c",
+                "text": f"{near_cat['name']} has reached {near_cat['pct']}% of its ₹{near_cat['limit']:,.0f} limit.",
+                "link_text": "Budget",
+                "url": url_for('budget')
+            })
+
     conn.close()
 
     dash_context = {
@@ -1726,17 +1792,15 @@ def dashboard():
         'todays_expenses': todays_expenses,
         'monthly_budget': monthly_budget,
         'remaining_budget': remaining_budget,
+        'budget_used_pct': budget_used_pct,
         'highest_category': highest_category,
         'highest_category_amount': highest_category_amount,
         'trend_labels': trend_labels,
         'trend_values': trend_values,
-        'cat_labels': cat_labels,
-        'cat_values': cat_values,
-        'cat_breakdown': cat_breakdown,
-        'cat_percentages': cat_percentages,
-        'recent_txns': recent_txns,
-        'cat_budgets': cat_budgets,
-        'unread_insights': unread_insights,
+        'weekly_labels': weekly_labels,
+        'weekly_values': weekly_values,
+        'heads_up_items': heads_up_items[:2],
+        'recent_txns': recent_txns[:5],
         'txn_count': txn_count,
         'health_score': health_score,
         'health_status': health_status,
@@ -2400,6 +2464,38 @@ def analytics():
     trend_labels = [r['edate'][-5:] for r in trend_rows] or [f"01 {month_abbr}", f"15 {month_abbr}", f"30 {month_abbr}"]
     trend_values = [r['total'] for r in trend_rows] or [0, 0, 0]
 
+    # Relocated from Dashboard: AI Month-End Forecast & 6-Month Income vs Expenses
+    today_dt = date.today()
+    ninety_days_ago = (today_dt - timedelta(days=90)).strftime('%Y-%m-%d')
+    hist_exp_rows = conn.execute(
+        "SELECT expense_date, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, ninety_days_ago)
+    ).fetchall()
+    curr_m_prefix = today_dt.strftime('%Y-%m')
+    curr_m_spent = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, curr_m_prefix)).fetchone()[0] or 0.0)
+    monthly_budget = float(user['monthly_budget'] or 0.0)
+    forecast_res = compute_month_end_forecast(
+        [(r['expense_date'], r['amount']) for r in hist_exp_rows],
+        curr_m_spent,
+        monthly_budget,
+        today_date=today_dt
+    )
+
+    import calendar
+    chart_months, chart_income_data, chart_expense_data = [], [], []
+    for i in range(5, -1, -1):
+        y = today_dt.year
+        m = today_dt.month - i
+        while m <= 0:
+            m += 12
+            y -= 1
+        m_prefix = f"{y:04d}-{m:02d}"
+        chart_months.append(calendar.month_abbr[m])
+        inc_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
+        exp_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, m_prefix)).fetchone()[0] or 0.0
+        chart_income_data.append(round(float(inc_m), 2))
+        chart_expense_data.append(round(float(exp_m), 2))
+
     conn.close()
 
     return render_template(
@@ -2418,7 +2514,11 @@ def analytics():
         daily_labels=daily_labels,
         daily_values=daily_values,
         trend_labels=trend_labels,
-        trend_values=trend_values
+        trend_values=trend_values,
+        forecast=forecast_res,
+        chart_months=chart_months,
+        chart_income_data=chart_income_data,
+        chart_expense_data=chart_expense_data
     )
 
 # ==========================================
@@ -2633,6 +2733,26 @@ def insights():
     total_count = len(notifs)
     session['unread_notifs_count'] = unread_count
 
+    # Relocated from Dashboard: Financial Health Score (0-100) + 3 tips
+    today_dt = date.today()
+    curr_m_str = today_dt.strftime('%Y-%m')
+    ninety_days_ago = (today_dt - timedelta(days=90)).strftime('%Y-%m-%d')
+    m_spent = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, curr_m_str)).fetchone()[0] or 0.0)
+    m_inc = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_m_str)).fetchone()[0] or 0.0)
+    subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,)).fetchall()
+    _, mrc_total, _, _, _ = process_user_subscriptions(subs_rows)
+    daily_spend_rows = conn.execute(
+        "SELECT SUBSTR(expense_date, 1, 10) AS d, SUM(amount) AS total FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ? GROUP BY d",
+        (uid, ninety_days_ago)
+    ).fetchall()
+    health = compute_financial_health_score(
+        float(user['monthly_budget'] or 0.0),
+        m_spent,
+        m_inc,
+        mrc_total,
+        [r['total'] for r in daily_spend_rows]
+    )
+
     conn.close()
 
     return render_template(
@@ -2642,7 +2762,8 @@ def insights():
         notifications=notifs,
         unread_count=unread_count,
         read_count=read_count,
-        total_count=total_count
+        total_count=total_count,
+        health=health
     )
 
 @app.route('/notifications/mark-all-read', methods=['GET', 'POST'])
@@ -3742,6 +3863,11 @@ def income():
 
     accounts = conn.execute("SELECT id, name, type, current_balance, icon, color, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
 
+    # Relocated from Dashboard: Cash Flow & Savings Rate %
+    month_expenses = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?", (uid, curr_month)).fetchone()[0] or 0.0)
+    cash_flow = round(total_income_month - month_expenses, 2)
+    savings_rate = round(((total_income_month - month_expenses) / total_income_month) * 100, 1) if total_income_month > 0 else 0.0
+
     conn.close()
 
     return render_template(
@@ -3755,6 +3881,9 @@ def income():
         recurring_income_month=recurring_income_month,
         top_source=top_source,
         top_source_amount=top_source_amount,
+        cash_flow=cash_flow,
+        savings_rate=savings_rate,
+        month_expenses=month_expenses,
         page=page,
         total_pages=total_pages,
         total_count=total_count,

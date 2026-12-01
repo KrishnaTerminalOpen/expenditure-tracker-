@@ -105,8 +105,8 @@
     </div>
 </div>
 
-<!-- Daily Expenses Bar Histogram matching Module 6 Screenshot -->
-<div class="card">
+<!-- Daily Expenses Bar Histogram -->
+<div class="card" style="margin-bottom: 24px;">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
         <div>
             <h3 style="font-size: 1rem; font-weight: 700;">Daily Expenses</h3>
@@ -116,6 +116,62 @@
     </div>
     <div style="height: 180px;">
         <canvas id="dailyBarChart"></canvas>
+    </div>
+</div>
+
+<!-- Relocated from Dashboard: AI Month-End Forecast & 6-Month Income vs Expenses -->
+<div style="display: grid; grid-template-columns: 1fr 1.6fr; gap: 20px; margin-bottom: 24px;">
+    <!-- AI Month-End Forecast -->
+    <div class="card" style="border-left: 4px solid {{ '#10b981' if forecast.projected_surplus >= 0 else '#ef4444' }};">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 8px;">
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span style="font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700;">AI Month-End Forecast</span>
+                    <span style="font-size: 0.66rem; color: #93c5fd; background: rgba(59, 130, 246, 0.14); padding: 2px 7px; border-radius: 10px; font-weight: 600;">
+                        {{ 'Day-of-Week Model' if forecast.method == 'day_of_week' else 'Daily Average (<30d)' }}
+                    </span>
+                </div>
+                <div style="font-size: 1.45rem; font-weight: 800; color: var(--text-main); margin-top: 6px;">
+                    ₹ {{ "{:,.0f}".format(forecast.projected_month_end) }} <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 500;">Projected</span>
+                </div>
+                <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 4px;">
+                    Confidence Range: <strong style="color: var(--text-muted);">₹{{ "{:,.0f}".format(forecast.forecast_low) }} – ₹{{ "{:,.0f}".format(forecast.forecast_high) }}</strong>
+                </div>
+            </div>
+            <span style="font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; background: {{ 'rgba(16, 185, 129, 0.15)' if forecast.projected_surplus >= 0 else 'rgba(239, 68, 68, 0.15)' }}; color: {{ '#34d399' if forecast.projected_surplus >= 0 else '#f87171' }}; border: 1px solid currentColor; white-space: nowrap;">
+                {{ 'On Pace' if forecast.projected_surplus >= 0 else 'Overrun Risk' }}
+            </span>
+        </div>
+        {% if forecast.exceed_warning %}
+        <div style="margin-bottom: 12px; padding: 7px 10px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 0.76rem; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-triangle-exclamation" style="color: #ef4444;"></i>
+            <span>{{ forecast.exceed_warning }}</span>
+        </div>
+        {% endif %}
+        <div class="dash-forecast-strip">
+            <span style="color: var(--text-dim);">Velocity: <strong style="color: var(--text-main);">₹{{ "{:,.0f}".format(forecast.daily_velocity) }}</strong>/day</span>
+            <span style="color: var(--text-dim);">Days Left: <strong style="color: var(--text-main);">{{ forecast.days_remaining }}</strong></span>
+            <span style="color: {{ '#34d399' if forecast.projected_surplus >= 0 else '#f87171' }}; font-weight: 700;">
+                {{ '+' if forecast.projected_surplus >= 0 else '' }}₹{{ "{:,.0f}".format(forecast.projected_surplus) }} Buffer
+            </span>
+        </div>
+    </div>
+
+    <!-- Monthly Cash Flow: Income vs Expenses -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+            <div>
+                <h3 style="font-size: 1rem; font-weight: 700;">Monthly Cash Flow: Income vs Expenses</h3>
+                <span style="font-size: 0.75rem; color: var(--text-dim);">6-Month Cash Flow Comparison</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; font-size: 0.74rem; font-weight: 600;">
+                <span style="color: #34d399;"><span style="width:8px;height:8px;border-radius:50%;background:#10b981;display:inline-block;margin-right:4px;"></span>Income</span>
+                <span style="color: #f97316;"><span style="width:8px;height:8px;border-radius:50%;background:#f97316;display:inline-block;margin-right:4px;"></span>Expenses</span>
+            </div>
+        </div>
+        <div style="height: 190px;">
+            <canvas id="incomeVsExpenseChart"></canvas>
+        </div>
     </div>
 </div>
 {% endblock %}
@@ -196,5 +252,44 @@
             }
         }
     });
+    // Income vs Expenses 6-Month Chart
+    const iveEl = document.getElementById('incomeVsExpenseChart');
+    if (iveEl) {
+        new Chart(iveEl.getContext('2d'), {
+            type: 'line',
+            data: {
+                labels: {{ chart_months|tojson }},
+                datasets: [
+                    {
+                        label: 'Income (₹)',
+                        data: {{ chart_income_data|tojson }},
+                        borderColor: '#10b981',
+                        backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                        borderWidth: 2.5,
+                        fill: true,
+                        tension: 0.4
+                    },
+                    {
+                        label: 'Expenses (₹)',
+                        data: {{ chart_expense_data|tojson }},
+                        borderColor: '#f97316',
+                        backgroundColor: 'rgba(249, 115, 22, 0.14)',
+                        borderWidth: 2.5,
+                        fill: true,
+                        tension: 0.4
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { grid: { display: false }, ticks: { color: '#64748b', font: { size: 10 } } },
+                    y: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#64748b', font: { size: 10 } } }
+                }
+            }
+        });
+    }
 </script>
 {% endblock %}

@@ -83,20 +83,19 @@
         </div>
     </div>
 
-    <!-- Card 4: All-Time Recorded Inflow -->
-    <div class="kpi-card kpi-copper">
+    <!-- Card 4: Monthly Cash Flow & Savings Rate (Relocated from Dashboard) -->
+    <div class="kpi-card {% if cash_flow >= 0 %}kpi-blue{% else %}kpi-orange{% endif %}">
         <div class="kpi-header">
-            <span class="kpi-title">Total Lifetime Inflow</span>
-            <div class="kpi-icon icon-copper">
-                <i class="fa-solid fa-vault"></i>
+            <span class="kpi-title">Monthly Cash Flow</span>
+            <div class="kpi-icon {% if cash_flow >= 0 %}icon-blue{% else %}icon-orange{% endif %}">
+                <i class="fa-solid fa-scale-balanced"></i>
             </div>
         </div>
-        <div class="kpi-value">
-            ₹ <span class="count-up" data-target="{{ total_income_all }}">{{ "{:,.2f}".format(total_income_all) }}</span>
+        <div class="kpi-value" style="color: {% if cash_flow >= 0 %}#60a5fa{% else %}#fb923c{% endif %};">
+            {% if cash_flow >= 0 %}+{% endif %}₹ <span class="count-up" data-target="{{ cash_flow }}">{{ "{:,.2f}".format(cash_flow) }}</span>
         </div>
-        <div class="kpi-sub" style="color: #fb923c;">
-            <i class="fa-solid fa-database"></i>
-            <span>{{ total_count }} total entries recorded</span>
+        <div class="kpi-sub" style="color: {% if cash_flow >= 0 %}#93c5fd{% else %}#fdba74{% endif %};">
+            <span>Savings Rate: <strong>{{ savings_rate }}%</strong> • Lifetime: ₹{{ "{:,.0f}".format(total_income_all) }}</span>
         </div>
     </div>
 </div>
