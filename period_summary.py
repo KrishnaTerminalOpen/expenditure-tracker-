@@ -244,3 +244,19 @@ def get_period_summary(
         "end_date": end_d.strftime("%Y-%m-%d") if end_d else None,
         "today_str": today.strftime("%Y-%m-%d"),
     }
+
+
+def build_daily_series_to_today(daily_map: dict, month_start: date, today_date: date) -> tuple[list[str], list[float]]:
+    """
+    Builds a gap-free daily series from the 1st of the month (`month_start`) through `today_date`,
+    filling days with no spending with 0.0 and formatting labels as e.g. '01 Dec'.
+    """
+    labels = []
+    values = []
+    cur = month_start
+    while cur <= today_date:
+        d_str = cur.strftime("%Y-%m-%d")
+        labels.append(cur.strftime("%d %b"))
+        values.append(round(float(daily_map.get(d_str, 0.0)), 2))
+        cur += timedelta(days=1)
+    return labels, values

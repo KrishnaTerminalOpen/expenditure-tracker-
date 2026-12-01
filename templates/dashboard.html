@@ -41,7 +41,7 @@
             Welcome back, <span style="background: linear-gradient(135deg, #ffffff 30%, #f97316 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">{{ (user.name.split(' ')[0] if (user and user.name) else 'Krishna') }}</span> 👋
         </h1>
         <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
-            Real-time capital balance, category burn pacing, and intelligent financial insights.
+            Your spending at a glance.
         </p>
     </div>
     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
@@ -241,12 +241,11 @@
             </a>
         </div>
         <div style="height: 225px; position: relative;">
-            {% if trend_labels and trend_labels|length > 0 %}
             <canvas id="monthlyTrendChart"></canvas>
-            {% else %}
-            <div style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-dim); gap: 10px;">
-                <i class="fa-solid fa-chart-line" style="font-size: 2rem; opacity: 0.3;"></i>
-                <span style="font-size: 0.85rem;">No spending trend points available yet</span>
+            {% if total_expenses == 0 %}
+            <div style="position: absolute; inset: 0 0 28px 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-dim); gap: 6px; pointer-events: none;">
+                <i class="fa-solid fa-seedling" style="font-size: 1.4rem; color: #f97316; opacity: 0.7;"></i>
+                <span style="font-size: 0.82rem; font-weight: 500;">Fresh month! Log your first expense to build your daily spending timeline.</span>
             </div>
             {% endif %}
         </div>
@@ -427,10 +426,10 @@
                     borderWidth: 2.5,
                     fill: true,
                     backgroundColor: orangeGradient,
-                    tension: 0.4,
+                    tension: 0,
                     pointBackgroundColor: '#f97316',
                     pointBorderColor: '#fff',
-                    pointRadius: 3,
+                    pointRadius: 3.5,
                     pointHoverRadius: 6
                 }]
             },
@@ -446,13 +445,16 @@
                         titleColor: '#fff',
                         bodyColor: '#f97316',
                         callbacks: {
-                            label: function(context) { return '₹ ' + context.parsed.y.toLocaleString('en-IN'); }
+                            title: function(items) { return items && items.length ? items[0].label : ''; },
+                            label: function(context) { return '₹ ' + Number(context.parsed.y || 0).toLocaleString('en-IN'); }
                         }
                     }
                 },
                 scales: {
                     x: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: '#64748b', font: { size: 10 } } },
                     y: {
+                        beginAtZero: true,
+                        min: 0,
                         grid: { color: 'rgba(255,255,255,0.03)' },
                         ticks: {
                             color: '#64748b',

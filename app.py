@@ -66,6 +66,7 @@ from period_summary import (
     get_month_bounds,
     get_previous_month_bounds,
     get_period_summary,
+    build_daily_series_to_today,
     to_utc_timestamp_str,
 )
 advance_subscription_due_date = advance_one_cycle
@@ -702,8 +703,6 @@ def google_auth():
         session['monthly_budget'] = float(user['monthly_budget'] or 0.0)
 
         # All users signing in with Google always land directly on the Dashboard!
-
-        flash(f"Welcome back, {user['name']}!", "success")
         redirect_url = url_for('dashboard')
 
         resp = jsonify({
@@ -795,7 +794,6 @@ def login():
             session['session_token'] = sess_token
 
             # Any user who logs in ALWAYS lands directly inside on the Dashboard!
-            flash(f"Welcome back, {user_name}!", "success")
             resp = make_response(redirect(url_for('dashboard')))
             if user_budget > 0:
                 resp.set_cookie('spendwise_saved_budget', str(user_budget), max_age=31536000, httponly=False, samesite='Lax')
@@ -861,7 +859,6 @@ def login_2fa():
             session['monthly_budget'] = pending_budget
             session['session_token'] = sess_token
 
-            flash(f"Welcome back, {user['name']}!", "success")
             return redirect(url_for('dashboard'))
 
         log_audit_event(conn, user['id'], 'LOGIN_2FA_FAILED', 'Invalid 2FA code entered', ip_addr)
@@ -1493,6 +1490,8 @@ def api_dashboard_summary():
     remaining_budget = max(0.0, monthly_budget - total_expenses) if monthly_budget > 0 else 0.0
     budget_used_pct = round((total_expenses / monthly_budget) * 100) if monthly_budget > 0 else 0
 
+    trend_labels, trend_values = build_daily_series_to_today(summary['daily_map'], month_start, today)
+
     return jsonify({
         "total_expenses": total_expenses,
         "todays_expenses": summary['spent_today'],
@@ -1507,8 +1506,8 @@ def api_dashboard_summary():
         "cat_labels": summary['cat_labels'],
         "cat_values": summary['cat_values'],
         "cat_percentages": summary['cat_percentages'],
-        "trend_labels": [d['label'] for d in summary['daily_totals']],
-        "trend_values": [d['total'] for d in summary['daily_totals']],
+        "trend_labels": trend_labels,
+        "trend_values": trend_values,
         "today_str": summary['today_str'],
     })
 
@@ -1536,8 +1535,7 @@ def _build_dashboard_context(conn, user):
     cat_values = summary['cat_values']
     cat_percentages = summary['cat_percentages']
 
-    trend_labels = [d['label'] for d in summary['daily_totals']]
-    trend_values = [d['total'] for d in summary['daily_totals']]
+    trend_labels, trend_values = build_daily_series_to_today(summary['daily_map'], month_start, today)
 
     recent_txns = summary['recent_txns'][:5]
 
