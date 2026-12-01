@@ -87,6 +87,10 @@
                         <span>Insights</span>
                         {% if not budget_is_set %}<span class="nav-lock-pill"><i class="fa-solid fa-lock"></i></span>{% endif %}
                     </a>
+                    <a href="{{ url_for('assistant') }}" class="nav-item {{ 'active' if current_page == 'assistant' else '' }}" id="nav-assistant">
+                        <i class="fa-solid fa-wand-magic-sparkles" style="color: var(--accent-orange);"></i>
+                        <span>Assistant</span>
+                    </a>
                     <a href="{{ url_for('history') }}" class="nav-item {{ 'active' if current_page == 'history' else '' }} {{ 'nav-item-locked' if not budget_is_set else '' }}" id="nav-history" {% if not budget_is_set %}onclick="handleLockedNavClick(event)" title="Compulsory: Please set your monthly budget first"{% endif %}>
                         <i class="fa-solid fa-clock-rotate-left"></i>
                         <span>History</span>
@@ -446,6 +450,13 @@
                         <div><strong>Savings Goals & Milestones</strong></div>
                     </div>
                     <span class="kbd-badge">G G</span>
+                </div>
+                <div class="command-item" onclick="executeCommand('nav_assistant')">
+                    <div class="command-item-left">
+                        <div class="command-item-icon" style="color: #f97316;"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+                        <div><strong>AI Financial Assistant</strong></div>
+                    </div>
+                    <span class="kbd-badge">G I</span>
                 </div>
                 <div class="command-item" onclick="executeCommand('nav_analytics')">
                     <div class="command-item-left">
@@ -1190,6 +1201,9 @@
                 case 'nav_savings_goals':
                     window.location.href = "{{ url_for('savings_goals') }}";
                     break;
+                case 'nav_assistant':
+                    window.location.href = "{{ url_for('assistant') }}";
+                    break;
                 case 'nav_analytics':
                     window.location.href = "{{ url_for('analytics') }}";
                     break;
@@ -1390,6 +1404,180 @@
             })();
         });
     </script>
+    {% if current_user and current_page != 'assistant' %}
+    <!-- Floating AI Assistant Button & Drawer -->
+    <button id="floatingAiBtn" onclick="toggleFloatingAiDrawer()" title="Ask SpendWise AI Assistant"
+            style="position: fixed; bottom: 24px; right: 24px; z-index: 950; width: 56px; height: 56px; border-radius: 50%; border: none; background: linear-gradient(135deg, #f97316 0%, #ea580c 100%); color: #fff; font-size: 1.3rem; cursor: pointer; box-shadow: 0 10px 28px rgba(249, 115, 22, 0.45); display: flex; align-items: center; justify-content: center; transition: transform 0.2s ease;">
+        <i class="fa-solid fa-wand-magic-sparkles"></i>
+    </button>
+
+    <div id="floatingAiDrawer"
+         style="display: none; position: fixed; bottom: 92px; right: 24px; z-index: 960; width: min(390px, calc(100vw - 32px)); height: min(520px, calc(100vh - 130px)); background: var(--bg-card, #111827); border: 1px solid rgba(249, 115, 22, 0.35); border-radius: 18px; box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65); flex-direction: column; overflow: hidden;">
+        <div style="padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center; background: rgba(249, 115, 22, 0.08);">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-wand-magic-sparkles" style="color: var(--accent-orange);"></i>
+                <strong style="font-size: 0.92rem;">SpendWise AI</strong>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <a href="{{ url_for('assistant') }}" style="font-size: 0.74rem; color: var(--accent-orange); text-decoration: none; font-weight: 600;">Full View &rarr;</a>
+                <button type="button" onclick="toggleFloatingAiDrawer()" style="background:none; border:none; color:var(--text-dim); cursor:pointer; font-size: 1rem;">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        </div>
+        <div id="floatAiMessages" style="flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 0.85rem;">
+            <div id="floatAiEmpty" style="text-align: center; margin: auto; padding: 12px;">
+                <div style="font-size: 0.86rem; font-weight: 600; margin-bottom: 8px;">Quick Prompts</div>
+                <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;">
+                    <button type="button" class="btn-outline" style="font-size: 0.74rem; padding: 5px 10px; border-radius: 16px;" onclick="sendFloatAiPrompt(this.innerText)">Biggest expense this month?</button>
+                    <button type="button" class="btn-outline" style="font-size: 0.74rem; padding: 5px 10px; border-radius: 16px;" onclick="sendFloatAiPrompt(this.innerText)">Am I on track for my budget?</button>
+                    <button type="button" class="btn-outline" style="font-size: 0.74rem; padding: 5px 10px; border-radius: 16px;" onclick="sendFloatAiPrompt(this.innerText)">Spent 250 on pizza via UPI yesterday</button>
+                </div>
+            </div>
+        </div>
+        <div id="floatAiTyping" style="display: none; padding: 6px 14px; font-size: 0.76rem; color: var(--text-dim); align-items: center; gap: 6px;">
+            <i class="fa-solid fa-circle-notch fa-spin" style="color: var(--accent-orange);"></i> Thinking...
+        </div>
+        <form onsubmit="submitFloatAiMessage(event)" style="padding: 10px 12px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; gap: 8px;">
+            <input type="text" id="floatAiInput" class="form-input" placeholder="Ask or log expense..." maxlength="1000" style="flex: 1; padding: 8px 10px; font-size: 0.84rem;">
+            <button type="submit" id="floatAiSendBtn" class="btn-primary" style="padding: 8px 12px; font-size: 0.84rem;">
+                <i class="fa-solid fa-paper-plane"></i>
+            </button>
+        </form>
+    </div>
+
+    <script>
+        let floatAiLoaded = false;
+        function toggleFloatingAiDrawer() {
+            const drawer = document.getElementById('floatingAiDrawer');
+            if (!drawer) return;
+            const isOpen = drawer.style.display === 'flex';
+            drawer.style.display = isOpen ? 'none' : 'flex';
+            if (!isOpen && !floatAiLoaded) {
+                floatAiLoaded = true;
+                loadFloatAiHistory();
+            }
+        }
+        function floatEsc(s) {
+            return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+        }
+        function renderFloatAiMsg(m) {
+            const box = document.getElementById('floatAiMessages');
+            const empty = document.getElementById('floatAiEmpty');
+            if (empty) empty.style.display = 'none';
+            const isUser = m.role === 'user';
+            const wrap = document.createElement('div');
+            wrap.style.display = 'flex';
+            wrap.style.flexDirection = 'column';
+            wrap.style.alignItems = isUser ? 'flex-end' : 'flex-start';
+            const b = document.createElement('div');
+            b.style.maxWidth = '86%';
+            b.style.padding = '9px 12px';
+            b.style.borderRadius = isUser ? '14px 14px 4px 14px' : '14px 14px 14px 4px';
+            b.style.whiteSpace = 'pre-wrap';
+            b.style.lineHeight = '1.45';
+            if (isUser) {
+                b.style.background = 'linear-gradient(135deg, #f97316, #ea580c)';
+                b.style.color = '#fff';
+            } else {
+                b.style.background = 'rgba(255,255,255,0.06)';
+                b.style.border = '1px solid rgba(255,255,255,0.08)';
+            }
+            b.textContent = m.content || '';
+            wrap.appendChild(b);
+
+            if (!isUser && m.pending_action) {
+                const card = document.createElement('div');
+                card.id = 'float-preview-' + m.id;
+                card.style.marginTop = '6px';
+                card.style.padding = '10px';
+                card.style.borderRadius = '10px';
+                card.style.width = '100%';
+                card.style.background = 'rgba(15,23,42,0.85)';
+                card.style.border = '1px solid rgba(249,115,22,0.45)';
+                const d = m.pending_action;
+                if (m.action_status === 'confirmed') {
+                    card.style.borderColor = 'rgba(16,185,129,0.45)';
+                    card.innerHTML = `<div style="color:#34d399; font-size:0.78rem; font-weight:700;"><i class="fa-solid fa-check"></i> Saved: ${floatEsc(d.title)} (₹${Number(d.amount||0).toLocaleString()})</div>`;
+                } else if (m.action_status === 'cancelled') {
+                    card.innerHTML = `<div style="color:var(--text-dim); font-size:0.76rem;">Draft cancelled.</div>`;
+                } else {
+                    card.innerHTML = `
+                        <div style="font-size:0.76rem; font-weight:700; color:#fb923c; margin-bottom:4px;">Confirm Expense</div>
+                        <div style="font-size:0.8rem; margin-bottom:8px;"><strong>${floatEsc(d.title)}</strong> — ₹${Number(d.amount||0).toLocaleString()} (${floatEsc(d.category)}, ${floatEsc(d.payment_method)}, ${floatEsc(d.expense_date)})</div>
+                        <div style="display:flex; gap:6px; justify-content:flex-end;">
+                            <button type="button" class="btn-outline" style="padding:4px 9px; font-size:0.74rem;" onclick="floatCancelExpense(${m.id})">Cancel</button>
+                            <button type="button" class="btn-primary" style="padding:4px 10px; font-size:0.74rem;" onclick="floatConfirmExpense(${m.id})">Confirm</button>
+                        </div>`;
+                }
+                wrap.appendChild(card);
+            }
+            box.appendChild(wrap);
+            box.scrollTop = box.scrollHeight;
+        }
+        async function loadFloatAiHistory() {
+            try {
+                const res = await fetch('/api/assistant/history');
+                if (!res.ok) return;
+                const data = await res.json();
+                (data.messages || []).forEach(renderFloatAiMsg);
+            } catch(e) {}
+        }
+        function sendFloatAiPrompt(txt) {
+            const inp = document.getElementById('floatAiInput');
+            if (inp) { inp.value = txt.trim(); submitFloatAiMessage(new Event('submit')); }
+        }
+        async function submitFloatAiMessage(e) {
+            if (e) e.preventDefault();
+            const inp = document.getElementById('floatAiInput');
+            const btn = document.getElementById('floatAiSendBtn');
+            const typ = document.getElementById('floatAiTyping');
+            const txt = (inp.value || '').trim();
+            if (!txt) return;
+            inp.value = ''; inp.disabled = true; btn.disabled = true; typ.style.display = 'flex';
+            renderFloatAiMsg({ role: 'user', content: txt });
+            try {
+                const res = await fetch('/api/assistant/chat', {
+                    method: 'POST',
+                    headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({ message: txt })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    renderFloatAiMsg({ role: 'assistant', content: data.error || 'Error contacting AI.' });
+                } else if (data.assistant_message) {
+                    renderFloatAiMsg(data.assistant_message);
+                }
+            } catch(err) {
+                renderFloatAiMsg({ role: 'assistant', content: 'Connection error. Please try again.' });
+            } finally {
+                typ.style.display = 'none'; inp.disabled = false; btn.disabled = false; inp.focus();
+            }
+        }
+        async function floatConfirmExpense(msgId) {
+            const res = await fetch('/api/assistant/confirm-expense', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ message_id: msgId })
+            });
+            const data = await res.json();
+            const c = document.getElementById('float-preview-' + msgId);
+            if (res.ok && c) {
+                c.style.borderColor = 'rgba(16,185,129,0.45)';
+                c.innerHTML = `<div style="color:#34d399; font-size:0.78rem; font-weight:700;"><i class="fa-solid fa-check"></i> Saved: ${floatEsc(data.expense.title)} (₹${Number(data.expense.amount||0).toLocaleString()})</div>`;
+            }
+        }
+        async function floatCancelExpense(msgId) {
+            await fetch('/api/assistant/cancel-expense', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({ message_id: msgId })
+            });
+            const c = document.getElementById('float-preview-' + msgId);
+            if (c) c.innerHTML = '<div style="color:var(--text-dim); font-size:0.76rem;">Draft cancelled.</div>';
+        }
+    </script>
+    {% endif %}
     {% block scripts %}{% endblock %}
 </body>
 </html>

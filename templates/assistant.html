@@ -1,0 +1,352 @@
+{% extends "base.html" %}
+
+{% block title %}AI Assistant - SpendWise{% endblock %}
+
+{% block content %}
+<div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px; flex-wrap: wrap; gap: 14px;">
+    <div>
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
+            <span class="live-sync-pill" style="padding: 3px 10px; font-size: 0.7rem;">
+                <span class="pulse-dot-green" style="width: 6px; height: 6px; {% if not ai_configured %}background: #f59e0b; box-shadow: 0 0 8px #f59e0b;{% endif %}"></span>
+                <span>{{ 'AI Tool Calling Active' if ai_configured else 'API Key Not Set (Fallback Mode)' }}</span>
+            </span>
+            <span style="font-size: 0.78rem; color: var(--text-dim);">Natural-Language Q&amp;A &amp; Smart Logging</span>
+        </div>
+        <h1 style="font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2;">
+            SpendWise AI Assistant <span style="color: var(--accent-orange);">✨</span>
+        </h1>
+        <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: 4px;">
+            Ask questions about your spending and budget, or log expenses in plain English with confirmation previews.
+        </p>
+    </div>
+    <div style="display: flex; gap: 10px; align-items: center;">
+        <button type="button" class="btn-outline" onclick="clearAssistantHistory()" style="font-size: 0.82rem; padding: 8px 14px;">
+            <i class="fa-regular fa-trash-can"></i> Clear History
+        </button>
+    </div>
+</div>
+
+<!-- Main Chat Container -->
+<div class="card" style="padding: 0; display: flex; flex-direction: column; height: calc(100vh - 220px); min-height: 460px; overflow: hidden; border-top: 3px solid var(--accent-orange);">
+    <!-- Error / Status Banner -->
+    <div id="assistantErrorBanner" style="display: none; padding: 10px 18px; background: rgba(239, 68, 68, 0.14); border-bottom: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 0.84rem; align-items: center; justify-content: space-between; gap: 10px;">
+        <span id="assistantErrorText"></span>
+        <button type="button" onclick="document.getElementById('assistantErrorBanner').style.display='none'" style="background:none; border:none; color:#fca5a5; cursor:pointer;">
+            <i class="fa-solid fa-xmark"></i>
+        </button>
+    </div>
+
+    <!-- Messages Scroll Area -->
+    <div id="assistantMessages" style="flex: 1; overflow-y: auto; padding: 22px; display: flex; flex-direction: column; gap: 16px;">
+        <!-- Empty State with Suggested Prompt Chips -->
+        <div id="assistantEmptyState" style="{% if chat_history %}display: none;{% else %}display: flex;{% endif %} flex-direction: column; align-items: center; justify-content: center; text-align: center; margin: auto; max-width: 580px; padding: 20px 10px;">
+            <div style="width: 64px; height: 64px; border-radius: 18px; background: linear-gradient(135deg, rgba(249, 115, 22, 0.22), rgba(234, 88, 12, 0.08)); border: 1px solid rgba(249, 115, 22, 0.4); display: flex; align-items: center; justify-content: center; font-size: 1.7rem; color: var(--accent-orange); margin-bottom: 16px;">
+                <i class="fa-solid fa-wand-magic-sparkles"></i>
+            </div>
+            <h2 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 8px;">Ask anything about your finances</h2>
+            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 22px; line-height: 1.5;">
+                I only query your own SpendWise data through secure tools, and I will always ask you to confirm before saving any new expense.
+            </p>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;">
+                <button type="button" class="btn-outline" style="font-size: 0.8rem; padding: 8px 14px; border-radius: 20px;" onclick="sendSuggestedPrompt(this.innerText)">
+                    How much did I spend on food last week?
+                </button>
+                <button type="button" class="btn-outline" style="font-size: 0.8rem; padding: 8px 14px; border-radius: 20px;" onclick="sendSuggestedPrompt(this.innerText)">
+                    Biggest expense this month?
+                </button>
+                <button type="button" class="btn-outline" style="font-size: 0.8rem; padding: 8px 14px; border-radius: 20px;" onclick="sendSuggestedPrompt(this.innerText)">
+                    Am I on track for my budget?
+                </button>
+                <button type="button" class="btn-outline" style="font-size: 0.8rem; padding: 8px 14px; border-radius: 20px;" onclick="sendSuggestedPrompt(this.innerText)">
+                    Spent 250 on pizza via UPI yesterday
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Typing / Loading Indicator -->
+    <div id="assistantTyping" style="display: none; padding: 8px 22px; font-size: 0.82rem; color: var(--text-dim); align-items: center; gap: 8px;">
+        <i class="fa-solid fa-circle-notch fa-spin" style="color: var(--accent-orange);"></i>
+        <span>SpendWise AI is analyzing your data...</span>
+    </div>
+
+    <!-- Input Bar -->
+    <form id="assistantForm" onsubmit="submitAssistantMessage(event)" style="padding: 16px 20px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; gap: 10px; align-items: center; background: rgba(0,0,0,0.18);">
+        <input type="text" id="assistantInput" class="form-input" placeholder="Ask a question or log an expense (e.g. 'spent 250 on pizza via UPI yesterday')..." autocomplete="off" maxlength="1000" style="flex: 1;">
+        <button type="submit" id="assistantSendBtn" class="btn-primary" style="padding: 10px 18px; display: inline-flex; align-items: center; gap: 6px;">
+            <i class="fa-solid fa-paper-plane"></i>
+            <span>Send</span>
+        </button>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const ASSISTANT_ACCOUNTS = {{ accounts|map(attribute='id')|list|tojson }};
+const ASSISTANT_ACCOUNT_NAMES = {
+    {% for a in accounts %}{{ a.id }}: {{ a.name|tojson }},{% endfor %}
+};
+const ASSISTANT_CATEGORIES = [{% for c in categories %}{{ c.name|tojson }},{% endfor %}];
+const ASSISTANT_PAYMENTS = [{% for p in payment_methods %}{{ p.name|tojson }},{% endfor %}];
+const INITIAL_HISTORY = {{ chat_history|tojson }};
+
+function escapeHtml(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function showAssistantError(msg) {
+    const banner = document.getElementById('assistantErrorBanner');
+    const txt = document.getElementById('assistantErrorText');
+    if (banner && txt) {
+        txt.textContent = msg;
+        banner.style.display = 'flex';
+    }
+}
+
+function renderMessageBubble(msg) {
+    const container = document.getElementById('assistantMessages');
+    const empty = document.getElementById('assistantEmptyState');
+    if (empty) empty.style.display = 'none';
+
+    const isUser = msg.role === 'user';
+    const wrapper = document.createElement('div');
+    wrapper.style.display = 'flex';
+    wrapper.style.flexDirection = 'column';
+    wrapper.style.alignItems = isUser ? 'flex-end' : 'flex-start';
+
+    const bubble = document.createElement('div');
+    bubble.style.maxWidth = '82%';
+    bubble.style.padding = '12px 16px';
+    bubble.style.borderRadius = isUser ? '16px 16px 4px 16px' : '16px 16px 16px 4px';
+    bubble.style.fontSize = '0.9rem';
+    bubble.style.lineHeight = '1.5';
+    bubble.style.whiteSpace = 'pre-wrap';
+    if (isUser) {
+        bubble.style.background = 'linear-gradient(135deg, #f97316 0%, #ea580c 100%)';
+        bubble.style.color = '#ffffff';
+    } else {
+        bubble.style.background = 'rgba(255,255,255,0.05)';
+        bubble.style.border = '1px solid rgba(255,255,255,0.09)';
+        bubble.style.color = 'var(--text-main)';
+    }
+    bubble.textContent = msg.content || '';
+    wrapper.appendChild(bubble);
+
+    if (!isUser && msg.pending_action) {
+        wrapper.appendChild(buildExpensePreviewCard(msg.id, msg.pending_action, msg.action_status));
+    }
+
+    container.appendChild(wrapper);
+    container.scrollTop = container.scrollHeight;
+}
+
+function buildExpensePreviewCard(msgId, draft, status) {
+    const card = document.createElement('div');
+    card.id = 'preview-card-' + msgId;
+    card.style.marginTop = '10px';
+    card.style.maxWidth = '440px';
+    card.style.width = '100%';
+    card.style.padding = '16px';
+    card.style.borderRadius = '14px';
+    card.style.background = 'rgba(15, 23, 42, 0.85)';
+    card.style.border = '1px solid rgba(249, 115, 22, 0.45)';
+
+    if (status === 'confirmed') {
+        card.style.borderColor = 'rgba(16, 185, 129, 0.45)';
+        card.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <strong style="color:#34d399; font-size:0.86rem;"><i class="fa-solid fa-circle-check"></i> Expense Confirmed &amp; Saved</strong>
+                <span style="font-weight:800; color:#34d399;">₹ ${Number(draft.amount || 0).toLocaleString()}</span>
+            </div>
+            <div style="font-size:0.82rem; color:var(--text-muted);">
+                ${escapeHtml(draft.title)} • ${escapeHtml(draft.category)} • ${escapeHtml(draft.payment_method)} • ${escapeHtml(draft.expense_date)}
+            </div>`;
+        return card;
+    }
+
+    if (status === 'cancelled') {
+        card.style.borderColor = 'rgba(148, 163, 184, 0.25)';
+        card.innerHTML = `<div style="font-size:0.82rem; color:var(--text-dim);"><i class="fa-solid fa-ban"></i> Expense draft cancelled (${escapeHtml(draft.title)} — ₹${Number(draft.amount || 0).toLocaleString()}).</div>`;
+        return card;
+    }
+
+    const catOptions = (ASSISTANT_CATEGORIES.length ? ASSISTANT_CATEGORIES : ['Food & Dining','Shopping','Transport','Bills & Utilities','Entertainment','Education','Health','Others'])
+        .map(c => `<option value="${escapeHtml(c)}" ${c === draft.category ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+
+    const pmOptions = (ASSISTANT_PAYMENTS.length ? ASSISTANT_PAYMENTS : ['UPI','Cash','Debit Card','Credit Card','Bank Transfer','Others'])
+        .map(p => `<option value="${escapeHtml(p)}" ${p === draft.payment_method ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('');
+
+    const accOptions = ASSISTANT_ACCOUNTS
+        .map(aid => `<option value="${aid}" ${String(aid) === String(draft.account_id) ? 'selected' : ''}>${escapeHtml(ASSISTANT_ACCOUNT_NAMES[aid] || 'Account')}</option>`).join('');
+
+    card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+            <span style="font-size:0.78rem; font-weight:700; text-transform:uppercase; color:#fb923c; letter-spacing:0.04em;">
+                <i class="fa-solid fa-receipt"></i> Confirm New Expense
+            </span>
+            <span style="font-size:0.72rem; color:var(--text-dim);">Review &amp; Confirm</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Title</label>
+                <input type="text" id="draft-title-${msgId}" class="form-input" value="${escapeHtml(draft.title)}" style="padding:7px 10px; font-size:0.84rem;">
+            </div>
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Amount (₹)</label>
+                <input type="number" step="0.01" min="0.01" id="draft-amount-${msgId}" class="form-input" value="${Number(draft.amount || 0)}" style="padding:7px 10px; font-size:0.84rem;">
+            </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Category</label>
+                <select id="draft-cat-${msgId}" class="form-select" style="padding:7px 10px; font-size:0.84rem;">${catOptions}</select>
+            </div>
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Payment Method</label>
+                <select id="draft-pm-${msgId}" class="form-select" style="padding:7px 10px; font-size:0.84rem;">${pmOptions}</select>
+            </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Date</label>
+                <input type="date" id="draft-date-${msgId}" class="form-input" value="${escapeHtml(draft.expense_date || '')}" style="padding:7px 10px; font-size:0.84rem;">
+            </div>
+            <div>
+                <label style="font-size:0.72rem; color:var(--text-dim);">Account</label>
+                <select id="draft-acc-${msgId}" class="form-select" style="padding:7px 10px; font-size:0.84rem;">${accOptions}</select>
+            </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn-outline" style="padding:6px 12px; font-size:0.8rem;" onclick="cancelDraftExpense(${msgId})">Cancel</button>
+            <button type="button" class="btn-primary" style="padding:6px 14px; font-size:0.8rem;" onclick="confirmDraftExpense(${msgId})">
+                <i class="fa-solid fa-check"></i> Confirm &amp; Save
+            </button>
+        </div>
+    `;
+    return card;
+}
+
+async function confirmDraftExpense(msgId) {
+    const payload = {
+        message_id: msgId,
+        title: document.getElementById('draft-title-' + msgId).value.trim(),
+        amount: document.getElementById('draft-amount-' + msgId).value,
+        category: document.getElementById('draft-cat-' + msgId).value,
+        payment_method: document.getElementById('draft-pm-' + msgId).value,
+        expense_date: document.getElementById('draft-date-' + msgId).value,
+        account_id: document.getElementById('draft-acc-' + msgId).value
+    };
+    try {
+        const res = await fetch('/api/assistant/confirm-expense', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showAssistantError(data.error || 'Could not confirm expense.');
+            return;
+        }
+        const existing = document.getElementById('preview-card-' + msgId);
+        if (existing) {
+            const updated = buildExpensePreviewCard(msgId, data.expense, 'confirmed');
+            existing.replaceWith(updated);
+        }
+    } catch (e) {
+        showAssistantError('Network error while saving expense.');
+    }
+}
+
+async function cancelDraftExpense(msgId) {
+    try {
+        await fetch('/api/assistant/cancel-expense', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message_id: msgId })
+        });
+        const existing = document.getElementById('preview-card-' + msgId);
+        if (existing) {
+            existing.style.borderColor = 'rgba(148, 163, 184, 0.25)';
+            existing.innerHTML = '<div style="font-size:0.82rem; color:var(--text-dim);"><i class="fa-solid fa-ban"></i> Expense draft cancelled.</div>';
+        }
+    } catch (e) {
+        showAssistantError('Failed to cancel draft.');
+    }
+}
+
+function sendSuggestedPrompt(text) {
+    const inp = document.getElementById('assistantInput');
+    if (inp) {
+        inp.value = text.trim();
+        submitAssistantMessage(new Event('submit'));
+    }
+}
+
+async function submitAssistantMessage(e) {
+    if (e) e.preventDefault();
+    const inp = document.getElementById('assistantInput');
+    const btn = document.getElementById('assistantSendBtn');
+    const typing = document.getElementById('assistantTyping');
+    const text = (inp.value || '').trim();
+    if (!text) return;
+
+    inp.value = '';
+    inp.disabled = true;
+    btn.disabled = true;
+    typing.style.display = 'flex';
+    document.getElementById('assistantErrorBanner').style.display = 'none';
+
+    renderMessageBubble({ role: 'user', content: text });
+
+    try {
+        const res = await fetch('/api/assistant/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: text })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            showAssistantError(data.error || 'Assistant request failed.');
+        } else if (data.assistant_message) {
+            renderMessageBubble(data.assistant_message);
+        }
+    } catch (err) {
+        showAssistantError('Connection error while contacting AI Assistant.');
+    } finally {
+        typing.style.display = 'none';
+        inp.disabled = false;
+        btn.disabled = false;
+        inp.focus();
+    }
+}
+
+async function clearAssistantHistory() {
+    if (!confirm('Clear your AI Assistant conversation history?')) return;
+    try {
+        const res = await fetch('/api/assistant/clear', { method: 'POST' });
+        if (res.ok) {
+            const container = document.getElementById('assistantMessages');
+            const empty = document.getElementById('assistantEmptyState');
+            Array.from(container.children).forEach(ch => {
+                if (ch.id !== 'assistantEmptyState') ch.remove();
+            });
+            if (empty) empty.style.display = 'flex';
+        }
+    } catch (e) {
+        showAssistantError('Failed to clear history.');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    if (INITIAL_HISTORY && INITIAL_HISTORY.length > 0) {
+        INITIAL_HISTORY.forEach(m => renderMessageBubble(m));
+    }
+});
+</script>
+{% endblock %}

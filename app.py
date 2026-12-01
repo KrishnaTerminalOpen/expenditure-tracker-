@@ -14,6 +14,7 @@ import os
 import io
 import re
 import csv
+import json
 import time
 from datetime import datetime, date, timedelta
 from functools import wraps
@@ -25,6 +26,7 @@ from dotenv import load_dotenv
 from database import get_db, init_db, hash_pw, check_pw, sync_account_balance
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
+from assistant_service import check_and_record_rate_limit, run_assistant_turn
 
 # Load environment variables from .env file
 load_dotenv()
@@ -3707,6 +3709,329 @@ def import_template():
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment;filename=spendwise_sample_statement.csv"}
     )
+
+# ==========================================
+# MODULE 2 (EXPANSION): AI FINANCIAL ASSISTANT
+# ==========================================
+
+@app.route('/assistant')
+@login_required
+def assistant():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    conn = get_db()
+
+    categories = conn.execute("SELECT name FROM categories WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+    payment_methods = conn.execute("SELECT name FROM payment_methods WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()
+    accounts = conn.execute("SELECT id, name, current_balance, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
+    history = conn.execute("""
+        SELECT id, role, content, pending_action, action_status, created_at
+        FROM ai_chat_messages
+        WHERE user_id = ?
+        ORDER BY id ASC
+        LIMIT 60
+    """, (uid,)).fetchall()
+    conn.close()
+
+    parsed_history = []
+    for h in history:
+        pending_obj = None
+        if h['pending_action']:
+            try:
+                pending_obj = json.loads(h['pending_action'])
+            except Exception:
+                pending_obj = None
+        parsed_history.append({
+            'id': h['id'],
+            'role': h['role'],
+            'content': h['content'],
+            'pending_action': pending_obj,
+            'action_status': h['action_status'],
+            'created_at': h['created_at']
+        })
+
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    ai_configured = bool(api_key and api_key != "your-gemini-api-key-here")
+
+    return render_template(
+        'assistant.html',
+        user=user,
+        current_page='assistant',
+        categories=categories,
+        payment_methods=payment_methods,
+        accounts=accounts,
+        chat_history=parsed_history,
+        ai_configured=ai_configured
+    )
+
+
+@app.route('/api/assistant/history', methods=['GET'])
+@login_required
+def api_assistant_history():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT id, role, content, pending_action, action_status, created_at
+        FROM ai_chat_messages
+        WHERE user_id = ?
+        ORDER BY id ASC
+        LIMIT 60
+    """, (uid,)).fetchall()
+    conn.close()
+
+    messages = []
+    for r in rows:
+        pending_obj = None
+        if r['pending_action']:
+            try:
+                pending_obj = json.loads(r['pending_action'])
+            except Exception:
+                pending_obj = None
+        messages.append({
+            "id": r['id'],
+            "role": r['role'],
+            "content": r['content'],
+            "pending_action": pending_obj,
+            "action_status": r['action_status'],
+            "created_at": str(r['created_at'] or '')
+        })
+    return jsonify({"messages": messages})
+
+
+@app.route('/api/assistant/chat', methods=['POST'])
+@login_required
+def api_assistant_chat():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+
+    data = request.get_json(silent=True) or {}
+    message = str(data.get('message') or '').strip()
+    if not message:
+        return jsonify({"error": "Please enter a message."}), 400
+    if len(message) > 1000:
+        return jsonify({"error": "Message is too long (max 1000 characters)."}), 400
+
+    conn = get_db()
+    try:
+        allowed, rate_err = check_and_record_rate_limit(conn, uid)
+        if not allowed:
+            return jsonify({"error": rate_err, "rate_limited": True}), 429
+
+        history_rows = conn.execute("""
+            SELECT role, content
+            FROM ai_chat_messages
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT 10
+        """, (uid,)).fetchall()
+        history_ordered = list(reversed([dict(r) for r in history_rows]))
+
+        cur_user = conn.execute(
+            "INSERT INTO ai_chat_messages (user_id, role, content) VALUES (?, 'user', ?)",
+            (uid, message)
+        )
+        user_msg_id = cur_user.lastrowid
+        conn.commit()
+
+        result = run_assistant_turn(conn, uid, message, history_ordered)
+        reply_text = result.get("reply") or "Done."
+        pending_draft = result.get("pending_draft")
+        pending_json = json.dumps(pending_draft) if pending_draft else None
+        action_status = 'pending' if pending_draft else None
+
+        cur_asst = conn.execute(
+            """
+            INSERT INTO ai_chat_messages (user_id, role, content, pending_action, action_status)
+            VALUES (?, 'assistant', ?, ?, ?)
+            """,
+            (uid, reply_text, pending_json, action_status)
+        )
+        asst_msg_id = cur_asst.lastrowid
+        conn.commit()
+
+        return jsonify({
+            "user_message": {
+                "id": user_msg_id,
+                "role": "user",
+                "content": message
+            },
+            "assistant_message": {
+                "id": asst_msg_id,
+                "role": "assistant",
+                "content": reply_text,
+                "pending_action": pending_draft,
+                "action_status": action_status
+            },
+            "fallback": bool(result.get("fallback", False))
+        })
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": "Unable to process assistant request right now."}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/assistant/confirm-expense', methods=['POST'])
+@login_required
+def api_assistant_confirm_expense():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+
+    data = request.get_json(silent=True) or {}
+    msg_id = data.get('message_id')
+    if not msg_id:
+        return jsonify({"error": "Missing message_id."}), 400
+
+    conn = get_db()
+    try:
+        msg_row = conn.execute(
+            "SELECT * FROM ai_chat_messages WHERE id = ? AND user_id = ?",
+            (int(msg_id), uid)
+        ).fetchone()
+        if not msg_row:
+            return jsonify({"error": "Draft message not found."}), 404
+        if msg_row['action_status'] != 'pending':
+            return jsonify({"error": f"This draft was already {msg_row['action_status']}."}), 400
+
+        draft = {}
+        if msg_row['pending_action']:
+            try:
+                draft = json.loads(msg_row['pending_action'])
+            except Exception:
+                draft = {}
+
+        title = str(data.get('title') if data.get('title') is not None else draft.get('title', '')).strip()[:120]
+        if not title:
+            return jsonify({"error": "Expense title is required."}), 400
+
+        try:
+            amount = round(float(data.get('amount') if data.get('amount') is not None else draft.get('amount', 0)), 2)
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid amount."}), 400
+        if amount <= 0:
+            return jsonify({"error": "Amount must be greater than 0."}), 400
+
+        category = str(data.get('category') or draft.get('category') or 'Others').strip()
+        payment_method = str(data.get('payment_method') or draft.get('payment_method') or 'UPI').strip()
+        notes = str(data.get('notes') if data.get('notes') is not None else draft.get('notes', '')).strip()[:200]
+
+        raw_date = str(data.get('expense_date') or draft.get('expense_date') or date.today().strftime('%Y-%m-%d')).strip()[:10]
+        try:
+            datetime.strptime(raw_date, '%Y-%m-%d')
+        except ValueError:
+            raw_date = date.today().strftime('%Y-%m-%d')
+        expense_date = f"{raw_date} {datetime.now().strftime('%H:%M')}"
+
+        req_acc_id = data.get('account_id') or draft.get('account_id')
+        acc_row = None
+        if req_acc_id:
+            try:
+                acc_row = conn.execute(
+                    "SELECT id, name FROM accounts WHERE id = ? AND user_id = ?",
+                    (int(req_acc_id), uid)
+                ).fetchone()
+            except (ValueError, TypeError):
+                acc_row = None
+        if not acc_row:
+            acc_row = conn.execute(
+                "SELECT id, name FROM accounts WHERE user_id = ? ORDER BY is_default DESC, id ASC LIMIT 1",
+                (uid,)
+            ).fetchone()
+
+        account_id = acc_row['id'] if acc_row else None
+        account_name = acc_row['name'] if acc_row else 'Primary Bank Account'
+
+        cur = conn.execute(
+            """
+            INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (uid, title, amount, category, payment_method, expense_date, notes, account_id)
+        )
+        expense_id = cur.lastrowid
+
+        updated_draft = {
+            "title": title,
+            "amount": amount,
+            "category": category,
+            "payment_method": payment_method,
+            "expense_date": raw_date,
+            "account_id": account_id,
+            "account_name": account_name,
+            "notes": notes
+        }
+        conn.execute(
+            "UPDATE ai_chat_messages SET action_status = 'confirmed', pending_action = ? WHERE id = ? AND user_id = ?",
+            (json.dumps(updated_draft), int(msg_id), uid)
+        )
+        conn.commit()
+
+        if account_id:
+            sync_account_balance(account_id, conn)
+        invalidate_dashboard_cache(uid)
+
+        return jsonify({
+            "success": True,
+            "expense_id": expense_id,
+            "expense": updated_draft
+        })
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": "Failed to save confirmed expense."}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/assistant/cancel-expense', methods=['POST'])
+@login_required
+def api_assistant_cancel_expense():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+
+    data = request.get_json(silent=True) or {}
+    msg_id = data.get('message_id')
+    if not msg_id:
+        return jsonify({"error": "Missing message_id."}), 400
+
+    conn = get_db()
+    try:
+        conn.execute(
+            "UPDATE ai_chat_messages SET action_status = 'cancelled' WHERE id = ? AND user_id = ? AND action_status = 'pending'",
+            (int(msg_id), uid)
+        )
+        conn.commit()
+        return jsonify({"success": True})
+    finally:
+        conn.close()
+
+
+@app.route('/api/assistant/clear', methods=['POST'])
+@login_required
+def api_assistant_clear():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    uid = user['id']
+    conn = get_db()
+    try:
+        conn.execute("DELETE FROM ai_chat_messages WHERE user_id = ?", (uid,))
+        conn.commit()
+        return jsonify({"success": True})
+    finally:
+        conn.close()
+
 
 @app.errorhandler(500)
 def handle_500_error(e):

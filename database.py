@@ -445,6 +445,29 @@ def init_db(force=False):
     )
     """)
 
+    # Module 2: AI Assistant Conversation History & Per-User Rate Limiting
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS ai_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        role TEXT NOT NULL, -- 'user' or 'assistant'
+        content TEXT NOT NULL,
+        pending_action TEXT, -- JSON draft for expense confirmation card
+        action_status TEXT,  -- 'pending', 'confirmed', 'cancelled', or NULL
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS ai_rate_limits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
     # Ensure account_id exists on expenses table
     cursor.execute("PRAGMA table_info(expenses)")
     exp_columns = [col[1] for col in cursor.fetchall()]
