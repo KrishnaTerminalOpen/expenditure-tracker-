@@ -143,22 +143,30 @@
 <!-- 3. Row of 3 Compact Cards (Original Styling, Reduced Height) -->
 <div class="dash-3compact-grid" style="display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 18px; margin-bottom: 22px;">
     <!-- AI Month-End Forecast -->
-    <div class="card" style="padding: 16px 20px; border-left: 4px solid {{ '#10b981' if projected_surplus >= 0 else '#ef4444' }}; display: flex; flex-direction: column; justify-content: space-between;">
+    <div class="card" style="padding: 16px 20px; border-left: 4px solid {{ '#64748b' if forecast_insufficient else ('#10b981' if projected_surplus >= 0 else '#ef4444') }}; display: flex; flex-direction: column; justify-content: space-between;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
             <div>
                 <span style="font-size: 0.7rem; color: var(--text-dim); text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;">AI Month-End Forecast</span>
                 <div style="font-size: 1.3rem; font-weight: 800; color: var(--text-main); margin-top: 2px;">
+                    {% if forecast_insufficient %}
+                    <span style="font-size: 1rem; color: var(--text-muted);">Not enough data yet</span>
+                    {% else %}
                     ₹ {{ "{:,.0f}".format(projected_month_end) }} <span style="font-size: 0.74rem; color: var(--text-muted); font-weight: 500;">Projected</span>
+                    {% endif %}
                 </div>
             </div>
-            <span style="font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; background: {{ 'rgba(16, 185, 129, 0.15)' if projected_surplus >= 0 else 'rgba(239, 68, 68, 0.15)' }}; color: {{ '#34d399' if projected_surplus >= 0 else '#f87171' }}; border: 1px solid currentColor; white-space: nowrap;">
-                {{ 'On Pace' if projected_surplus >= 0 else 'Budget Overrun Risk' }}
+            <span style="font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; background: {{ 'rgba(100, 116, 139, 0.15)' if forecast_insufficient else ('rgba(16, 185, 129, 0.15)' if projected_surplus >= 0 else 'rgba(239, 68, 68, 0.15)') }}; color: {{ '#94a3b8' if forecast_insufficient else ('#34d399' if projected_surplus >= 0 else '#f87171') }}; border: 1px solid currentColor; white-space: nowrap;">
+                {{ forecast_status_label }}
             </span>
         </div>
         {% if exceed_warning %}
         <div style="font-size: 0.74rem; color: #fca5a5; margin-top: 8px; display: flex; align-items: center; gap: 6px;">
             <i class="fa-solid fa-triangle-exclamation" style="color: #ef4444;"></i>
             <span>{{ exceed_warning }}</span>
+        </div>
+        {% elif forecast_insufficient %}
+        <div style="font-size: 0.74rem; color: var(--text-dim); margin-top: 8px;">
+            Log expenses across a few days to unlock month-end projections
         </div>
         {% else %}
         <div style="font-size: 0.74rem; color: var(--text-dim); margin-top: 8px;">

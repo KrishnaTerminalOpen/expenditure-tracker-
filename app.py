@@ -1601,7 +1601,16 @@ def _build_dashboard_context(conn, user):
         health_status_class = "positive"
         health_tip = "Define your custom monthly budget in Budget Management to enable real-time tracking & threshold alerts."
 
-    # Predictive Financial Runway & Velocity (Day-of-Week Forecast with <30d fallback)
+    # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
+    subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_due_date ASC, id DESC", (uid,)).fetchall()
+    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
+    recent_sub_exps = conn.execute(
+        "SELECT title, notes, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, forty_five_days_ago)
+    ).fetchall()
+    eval_subs, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows, user_expenses=recent_sub_exps, today_date=today)
+
+    # Predictive Financial Runway & Velocity (Day-of-Week / Blended Forecast with upcoming subscriptions)
     import calendar
     ninety_days_ago = (today - timedelta(days=90)).strftime('%Y-%m-%d')
     hist_exp_rows = conn.execute(
@@ -1612,7 +1621,8 @@ def _build_dashboard_context(conn, user):
         [(r['expense_date'], r['amount']) for r in hist_exp_rows],
         total_expenses,
         monthly_budget,
-        today_date=today
+        today_date=today,
+        upcoming_subscriptions=eval_subs,
     )
     days_remaining = forecast_res['days_remaining']
     daily_velocity = forecast_res['daily_velocity']
@@ -1621,18 +1631,10 @@ def _build_dashboard_context(conn, user):
     forecast_method = forecast_res['method']
     forecast_low = forecast_res['forecast_low']
     forecast_high = forecast_res['forecast_high']
+    forecast_status_label = forecast_res['status_label']
+    forecast_insufficient = forecast_res['insufficient_data']
     exceed_warning = forecast_res['exceed_warning']
     exceed_day = forecast_res['exceed_day']
-
-    # Subscriptions Summary
-    # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
-    subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_due_date ASC, id DESC", (uid,)).fetchall()
-    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
-    recent_sub_exps = conn.execute(
-        "SELECT title, notes, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
-        (uid, forty_five_days_ago)
-    ).fetchall()
-    _, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows, user_expenses=recent_sub_exps, today_date=today)
 
     # Savings Goals Summary
     goals_rows = conn.execute("SELECT * FROM savings_goals WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()
@@ -1788,6 +1790,8 @@ def _build_dashboard_context(conn, user):
         'forecast_method': forecast_method,
         'forecast_low': forecast_low,
         'forecast_high': forecast_high,
+        'forecast_status_label': forecast_status_label,
+        'forecast_insufficient': forecast_insufficient,
         'exceed_warning': exceed_warning,
         'exceed_day': exceed_day,
         'mrc_total': mrc_total,

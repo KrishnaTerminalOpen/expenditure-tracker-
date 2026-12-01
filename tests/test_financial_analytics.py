@@ -76,6 +76,68 @@ class TestFinancialAnalytics(unittest.TestCase):
         self.assertEqual(len(fhs["breakdown"]), 4)
         self.assertEqual(len(fhs["tips"]), 3)
 
+    def test_forecast_day_1_with_one_expense(self):
+        today = date(2026, 12, 1)
+        history = [("2026-12-01", 1155.0)]
+        # Without prior month history -> insufficient data, never 35,805 overrun alarm
+        res = compute_month_end_forecast(history, current_month_total=1155.0, monthly_budget=25000.0, today_date=today)
+        self.assertTrue(res["insufficient_data"])
+        self.assertIsNone(res["projected_month_end"])
+        self.assertEqual(res["status_label"], "Not enough data yet")
+        self.assertIsNone(res["exceed_warning"])
+
+        # With prior month history (Nov daily avg = 300/day -> 9000/30) -> blended, realistic projection
+        history_with_prev = history + [("2026-11-10", 4500.0), ("2026-11-20", 4500.0)]
+        res_blended = compute_month_end_forecast(
+            history_with_prev, current_month_total=1155.0, monthly_budget=25000.0, today_date=today
+        )
+        self.assertFalse(res_blended["insufficient_data"])
+        self.assertEqual(res_blended["method"], "blended_average")
+        self.assertLess(res_blended["projected_month_end"], 25000.0)
+        self.assertEqual(res_blended["status_label"], "On track")
+
+    def test_forecast_mid_month_with_upcoming_subscription(self):
+        today = date(2026, 12, 15)
+        history = [("2026-12-01", 1500.0), ("2026-12-08", 1500.0), ("2026-12-15", 1500.0)]
+        subs = [
+            {"name": "Netflix", "amount": 500.0, "status": "active", "next_due_date": "2026-12-20"},
+            {"name": "JanSub", "amount": 999.0, "status": "active", "next_due_date": "2027-01-05"},
+        ]
+        # 4500 / 15 = 300/day; 16 days remaining -> 4500 + 300*16 + 500 = 9800
+        res = compute_month_end_forecast(
+            history, current_month_total=4500.0, monthly_budget=15000.0, today_date=today, upcoming_subscriptions=subs
+        )
+        self.assertEqual(res["upcoming_subs_total"], 500.0)
+        self.assertEqual(res["projected_month_end"], 9800.0)
+        self.assertEqual(res["status_label"], "On track")
+
+    def test_forecast_month_end(self):
+        today = date(2026, 12, 31)
+        history = [(f"2026-12-{d:02d}", 200.0) for d in range(1, 32)]
+        res = compute_month_end_forecast(history, current_month_total=6200.0, monthly_budget=10000.0, today_date=today)
+        self.assertEqual(res["days_remaining"], 0)
+        self.assertEqual(res["projected_month_end"], 6200.0)
+        self.assertEqual(res["status_label"], "On track")
+
+    def test_forecast_zero_data(self):
+        today = date(2026, 12, 10)
+        res = compute_month_end_forecast([], current_month_total=0.0, monthly_budget=25000.0, today_date=today)
+        self.assertTrue(res["insufficient_data"])
+        self.assertIsNone(res["projected_month_end"])
+        self.assertEqual(res["status_label"], "Not enough data yet")
+        self.assertIsNone(res["exceed_warning"])
+
+    def test_forecast_high_spend_overrun_risk(self):
+        today = date(2026, 12, 10)
+        history = [(f"2026-12-{d:02d}", 1000.0) for d in range(1, 11)]
+        # 10000 / 10 = 1000/day; 21 days left -> 31000 > 20000 budget -> exceeds around day 21
+        res = compute_month_end_forecast(history, current_month_total=10000.0, monthly_budget=20000.0, today_date=today)
+        self.assertFalse(res["insufficient_data"])
+        self.assertEqual(res["status_label"], "Budget Overrun Risk")
+        self.assertEqual(res["projected_month_end"], 31000.0)
+        self.assertEqual(res["exceed_day"], 21)
+        self.assertIn("day 21", res["exceed_warning"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

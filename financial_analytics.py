@@ -11,26 +11,34 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 
+from period_summary import parse_expense_local_date, DEFAULT_TIMEZONE
+
+
 def _parse_date(val):
-    if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, date):
-        return val
-    s = str(val or "").strip()[:10]
-    try:
-        return datetime.strptime(s, "%Y-%m-%d").date()
-    except ValueError:
-        return None
+    return parse_expense_local_date(val, DEFAULT_TIMEZONE)
 
 
-def compute_month_end_forecast(expenses_history, current_month_total, monthly_budget, today_date=None):
+def compute_month_end_forecast(
+    expenses_history,
+    current_month_total,
+    monthly_budget,
+    today_date=None,
+    upcoming_subscriptions=None,
+    prev_month_total=None,
+    prev_month_days=None,
+):
     """
-    Forecasts month-end total spending using day-of-week patterns when >= 30 days of history exist,
-    falling back to simple daily-average velocity otherwise.
-    expenses_history: iterable of (expense_date_str, amount)
+    Forecasts month-end total spending:
+      - daily_average = current_month_total / days_elapsed (current day of month)
+      - projected = spent_so_far + daily_average * days_remaining + upcoming unlogged subscriptions due before month end
+      - If < 7 days elapsed in the month: blends with last month's daily average if available,
+        otherwise marks insufficient_data=True ('Not enough data yet') instead of extrapolating 1 day * 31.
+      - Uses day-of-week patterns & actual daily variance when >= 30 days of history exist,
+        and sample daily variance otherwise.
     """
     today = today_date or date.today()
     days_in_month = calendar.monthrange(today.year, today.month)[1]
+    month_end = date(today.year, today.month, days_in_month)
     day_of_month = today.day
     days_remaining = max(0, days_in_month - day_of_month)
     current_total = float(current_month_total or 0.0)
@@ -38,7 +46,12 @@ def compute_month_end_forecast(expenses_history, current_month_total, monthly_bu
 
     daily_totals = defaultdict(float)
     parsed_dates = []
-    for d_raw, amt_raw in (expenses_history or []):
+    for item in (expenses_history or []):
+        if isinstance(item, dict):
+            d_raw = item.get("expense_date")
+            amt_raw = item.get("amount")
+        else:
+            d_raw, amt_raw = item
         d_obj = _parse_date(d_raw)
         if not d_obj or d_obj > today:
             continue
@@ -48,37 +61,57 @@ def compute_month_end_forecast(expenses_history, current_month_total, monthly_bu
         daily_totals[d_obj] += amt
         parsed_dates.append(d_obj)
 
-    span_days = 0
-    if parsed_dates:
-        span_days = (today - min(parsed_dates)).days + 1
+    span_days = (today - min(parsed_dates)).days + 1 if parsed_dates else 0
 
-    # Simple daily velocity for reference / fallback
-    daily_velocity = current_total / max(1, day_of_month)
+    # Upcoming unlogged subscriptions due between today and month_end
+    sub_due_by_date = defaultdict(float)
+    upcoming_subs_total = 0.0
+    for sub in (upcoming_subscriptions or []):
+        if (sub.get("status") or "active").lower() != "active":
+            continue
+        due_d = _parse_date(sub.get("next_due_date"))
+        if not due_d:
+            continue
+        if today <= due_d <= month_end:
+            amt = float(sub.get("amount") or 0.0)
+            if amt > 0:
+                sub_due_by_date[due_d] += amt
+                upcoming_subs_total += amt
 
-    if span_days < 30 or len(daily_totals) < 7:
-        # Fallback: simple daily-average forecast
-        method = "simple_average"
-        projected_remaining = daily_velocity * days_remaining
-        projected_total = current_total + projected_remaining
-        # +/- 15% confidence band on remaining spend
-        margin = max(projected_remaining * 0.15, 0.0)
-        forecast_low = current_total + max(0.0, projected_remaining - margin)
-        forecast_high = current_total + projected_remaining + margin
+    # Current month daily average: spent_so_far_this_month / days_elapsed
+    raw_daily_avg = current_total / max(1, day_of_month)
 
-        # Day-by-day exceedance check
-        exceed_day = None
-        if budget > 0 and current_total <= budget and daily_velocity > 0:
-            cum = current_total
-            for offset in range(1, days_remaining + 1):
-                cum += daily_velocity
-                if cum > budget:
-                    exceed_day = day_of_month + offset
-                    break
-        elif budget > 0 and current_total > budget:
-            exceed_day = day_of_month
+    # Previous month daily average (from explicit args or history)
+    first_of_curr = date(today.year, today.month, 1)
+    prev_end = first_of_curr - timedelta(days=1)
+    prev_start = date(prev_end.year, prev_end.month, 1)
+    days_in_prev = calendar.monthrange(prev_end.year, prev_end.month)[1]
+
+    if prev_month_total is not None and prev_month_days:
+        last_month_daily_avg = float(prev_month_total) / max(1, int(prev_month_days))
     else:
-        # Day-of-week pattern forecast
+        prev_sum = sum(amt for d, amt in daily_totals.items() if prev_start <= d <= prev_end)
+        last_month_daily_avg = (prev_sum / days_in_prev) if prev_sum > 0 else 0.0
+
+    # Check if < 7 days of data exist this month
+    curr_month_days_count = sum(1 for d in daily_totals if first_of_curr <= d <= today)
+    insufficient_data = False
+    if current_total <= 0 and last_month_daily_avg <= 0:
+        insufficient_data = True
+    elif day_of_month < 7 and curr_month_days_count < 7 and last_month_daily_avg <= 0:
+        insufficient_data = True
+
+    if insufficient_data:
+        daily_velocity = raw_daily_avg
+        method = "insufficient_data"
+        projected_total = None
+        forecast_low = None
+        forecast_high = None
+        exceed_day = day_of_month if (budget > 0 and current_total > budget) else None
+    elif span_days >= 30 and len(daily_totals) >= 7:
+        # Day-of-week pattern forecast with real variance
         method = "day_of_week"
+        daily_velocity = raw_daily_avg
         window_start = min(parsed_dates)
         weekday_buckets = defaultdict(list)
 
@@ -97,33 +130,88 @@ def compute_month_end_forecast(expenses_history, current_month_total, monthly_bu
                 weekday_mean[wd] = mean_v
                 weekday_std[wd] = math.sqrt(var_v)
             else:
-                weekday_mean[wd] = daily_velocity
-                weekday_std[wd] = daily_velocity * 0.25
+                weekday_mean[wd] = raw_daily_avg
+                weekday_std[wd] = 0.0
 
         projected_remaining = 0.0
         variance_sum = 0.0
         exceed_day = day_of_month if (budget > 0 and current_total > budget) else None
-        cum = current_total
+        cum = current_total + sub_due_by_date.get(today, 0.0)
+        if budget > 0 and exceed_day is None and cum > budget:
+            exceed_day = day_of_month
 
         for offset in range(1, days_remaining + 1):
             future_date = today + timedelta(days=offset)
             wd = future_date.weekday()
             exp_day_spend = weekday_mean[wd]
             projected_remaining += exp_day_spend
-            # Standard error scaled for sum of independent daily estimates
             variance_sum += (weekday_std[wd] ** 2) * 0.35
-            cum += exp_day_spend
+            cum += exp_day_spend + sub_due_by_date.get(future_date, 0.0)
             if budget > 0 and exceed_day is None and cum > budget:
                 exceed_day = day_of_month + offset
 
-        projected_total = current_total + projected_remaining
+        projected_total = current_total + projected_remaining + upcoming_subs_total
         std_err = math.sqrt(variance_sum)
-        forecast_low = max(current_total, projected_total - std_err)
+        forecast_low = max(current_total + upcoming_subs_total, projected_total - std_err)
+        forecast_high = projected_total + std_err
+    else:
+        # Simple daily-average or blended (< 7 days with prior month history)
+        if day_of_month < 7 and last_month_daily_avg > 0:
+            method = "blended_average"
+            w = day_of_month / 7.0
+            daily_velocity = (w * raw_daily_avg) + ((1.0 - w) * last_month_daily_avg)
+        else:
+            method = "simple_average"
+            daily_velocity = raw_daily_avg
+
+        projected_remaining = daily_velocity * days_remaining
+        projected_total = current_total + projected_remaining + upcoming_subs_total
+
+        # Realistic range from actual daily variance in the observed window
+        obs_vals = [daily_totals.get(first_of_curr + timedelta(days=i), 0.0) for i in range(day_of_month)]
+        if len(obs_vals) >= 2:
+            mean_obs = sum(obs_vals) / len(obs_vals)
+            var_obs = sum((v - mean_obs) ** 2 for v in obs_vals) / len(obs_vals)
+            daily_std = math.sqrt(var_obs)
+            std_err = daily_std * math.sqrt(days_remaining) * 0.5
+        else:
+            std_err = 0.0
+
+        forecast_low = max(current_total + upcoming_subs_total, projected_total - std_err)
         forecast_high = projected_total + std_err
 
-    projected_surplus = (budget - projected_total) if budget > 0 else 0.0
+        # Day-by-day exceedance check using the SAME daily_velocity + upcoming subs
+        exceed_day = None
+        if budget > 0 and current_total > budget:
+            exceed_day = day_of_month
+        elif budget > 0 and (daily_velocity > 0 or upcoming_subs_total > 0):
+            cum = current_total + sub_due_by_date.get(today, 0.0)
+            if cum > budget:
+                exceed_day = day_of_month
+            else:
+                for offset in range(1, days_remaining + 1):
+                    future_date = today + timedelta(days=offset)
+                    cum += daily_velocity + sub_due_by_date.get(future_date, 0.0)
+                    if cum > budget:
+                        exceed_day = day_of_month + offset
+                        break
+
+    if projected_total is not None and budget > 0:
+        projected_surplus = budget - projected_total
+        overrun_risk = projected_total > budget
+    else:
+        projected_surplus = 0.0
+        overrun_risk = False
+
+    if insufficient_data and not (budget > 0 and current_total > budget):
+        status_label = "Not enough data yet"
+    elif overrun_risk or (budget > 0 and current_total > budget):
+        status_label = "Budget Overrun Risk"
+    else:
+        status_label = "On track"
+
     exceed_warning = None
-    if budget > 0 and exceed_day is not None:
+    if budget > 0 and exceed_day is not None and (overrun_risk or current_total > budget):
         if current_total > budget:
             exceed_warning = f"Budget of ₹{budget:,.0f} already exceeded"
         else:
@@ -131,12 +219,16 @@ def compute_month_end_forecast(expenses_history, current_month_total, monthly_bu
 
     return {
         "method": method,
+        "insufficient_data": insufficient_data,
+        "status_label": status_label,
+        "overrun_risk": overrun_risk,
         "span_days": span_days,
         "days_remaining": days_remaining,
         "daily_velocity": round(daily_velocity, 2),
-        "projected_month_end": round(projected_total, 2),
-        "forecast_low": round(forecast_low, 2),
-        "forecast_high": round(forecast_high, 2),
+        "upcoming_subs_total": round(upcoming_subs_total, 2),
+        "projected_month_end": round(projected_total, 2) if projected_total is not None else None,
+        "forecast_low": round(forecast_low, 2) if forecast_low is not None else None,
+        "forecast_high": round(forecast_high, 2) if forecast_high is not None else None,
         "projected_surplus": round(projected_surplus, 2),
         "exceed_day": exceed_day,
         "exceed_warning": exceed_warning,
