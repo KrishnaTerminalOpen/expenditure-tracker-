@@ -145,6 +145,174 @@
 </div>
 
 <!-- ========================================== -->
+<!-- MODULE 9: SECURITY HARDENING CENTER        -->
+<!-- ========================================== -->
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 24px;">
+    <!-- Card 1: Two-Factor Authentication (TOTP) & Data Export -->
+    <div class="card" style="border-top: 3px solid {{ '#10b981' if two_factor_enabled else 'var(--accent-orange)' }};">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <h3 style="font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-shield-halved" style="color: {{ '#10b981' if two_factor_enabled else 'var(--accent-orange)' }};"></i>
+                Two-Factor Authentication (2FA)
+            </h3>
+            <span style="font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 12px; background: {{ 'rgba(16, 185, 129, 0.15)' if two_factor_enabled else 'rgba(249, 115, 22, 0.15)' }}; color: {{ '#34d399' if two_factor_enabled else '#fb923c' }};">
+                {{ 'Enabled' if two_factor_enabled else 'Disabled' }}
+            </span>
+        </div>
+
+        {% if new_backup_codes %}
+        <div style="padding: 14px; border-radius: 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); margin-bottom: 16px;">
+            <strong style="font-size: 0.84rem; color: #34d399; display: block; margin-bottom: 6px;">
+                <i class="fa-solid fa-key"></i> Save Your One-Time Backup Codes
+            </strong>
+            <p style="font-size: 0.76rem; color: var(--text-muted); margin-bottom: 10px;">
+                Store these codes safely. Each can be used once if you lose access to your authenticator app:
+            </p>
+            <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-family: var(--font-mono); font-size: 0.8rem;">
+                {% for bc in new_backup_codes %}
+                <div style="padding: 5px 8px; border-radius: 6px; background: rgba(0,0,0,0.3); color: #fff; text-align: center;">{{ bc }}</div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if two_factor_enabled %}
+        <p style="font-size: 0.84rem; color: var(--text-muted); margin-bottom: 14px;">
+            Your account is protected with TOTP two-factor authentication.
+        </p>
+        <form action="{{ url_for('disable_2fa') }}" method="POST" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+            {% if has_password %}
+            <input type="password" name="password" required class="form-input" placeholder="Confirm password to disable 2FA" style="flex: 1; min-width: 180px;">
+            {% endif %}
+            <button type="submit" class="btn-outline" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.35); font-size: 0.82rem;">
+                Disable 2FA
+            </button>
+        </form>
+        {% else %}
+        <p style="font-size: 0.84rem; color: var(--text-muted); margin-bottom: 14px;">
+            Add an extra layer of security using Google Authenticator, Authy, or any TOTP app.
+        </p>
+        <button type="button" class="btn-primary" onclick="start2faSetup()" style="font-size: 0.84rem;">
+            <i class="fa-solid fa-qrcode"></i> Enable 2FA with QR Code
+        </button>
+        <div id="setup2faPanel" style="display: none; margin-top: 16px; padding: 14px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);">
+            <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 12px;">
+                <div id="totpQrContainer" style="background: #fff; padding: 8px; border-radius: 10px;"></div>
+                <div style="flex: 1; min-width: 180px;">
+                    <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 6px;">Scan QR code or enter secret manually:</div>
+                    <code id="totpSecretText" style="font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent-orange); word-break: break-all;"></code>
+                </div>
+            </div>
+            <form action="{{ url_for('enable_2fa') }}" method="POST" style="display: flex; gap: 8px; align-items: center;">
+                <input type="text" name="code" required class="form-input" placeholder="Enter 6-digit code" maxlength="6" style="flex: 1; font-family: var(--font-mono);">
+                <button type="submit" class="btn-primary" style="font-size: 0.82rem;">Verify &amp; Enable</button>
+            </form>
+        </div>
+        {% endif %}
+
+        <!-- Download All My Data (JSON) -->
+        <div style="margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <div>
+                <strong style="font-size: 0.88rem; display: block;">Personal Data Portability</strong>
+                <span style="font-size: 0.75rem; color: var(--text-dim);">Export all expenses, income, accounts, goals, and audit logs.</span>
+            </div>
+            <a href="{{ url_for('export_all_data_json') }}" class="btn-outline" style="font-size: 0.8rem; padding: 8px 14px; text-decoration: none;">
+                <i class="fa-solid fa-download" style="color: #38bdf8;"></i> Download all my data (JSON)
+            </a>
+        </div>
+    </div>
+
+    <!-- Card 2: Active Sessions & Devices -->
+    <div class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+            <h3 style="font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
+                <i class="fa-solid fa-laptop" style="color: #60a5fa;"></i> Active Sessions &amp; Devices
+            </h3>
+            {% if active_sessions|length > 1 %}
+            <form action="{{ url_for('revoke_other_sessions') }}" method="POST" style="display: inline;">
+                <button type="submit" class="btn-outline" style="font-size: 0.74rem; padding: 5px 10px; color: #f87171;">
+                    Revoke All Others
+                </button>
+            </form>
+            {% endif %}
+        </div>
+        {% if not active_sessions %}
+        <p style="font-size: 0.84rem; color: var(--text-dim);">No tracked sessions recorded yet (will appear on next sign-in).</p>
+        {% else %}
+        <div style="display: flex; flex-direction: column; gap: 10px; max-height: 290px; overflow-y: auto;">
+            {% for s in active_sessions %}
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06);">
+                <div>
+                    <div style="font-weight: 700; font-size: 0.86rem;">
+                        {{ s.device }}
+                        {% if s.is_current %}
+                        <span style="font-size: 0.68rem; color: #34d399; background: rgba(16,185,129,0.15); padding: 2px 7px; border-radius: 8px; margin-left: 6px;">Current</span>
+                        {% endif %}
+                    </div>
+                    <div style="font-size: 0.72rem; color: var(--text-dim);">IP: {{ s.ip_addr }} • Started: {{ s.created_at }}</div>
+                </div>
+                {% if not s.is_current %}
+                <form action="{{ url_for('revoke_session', sess_id=s.id) }}" method="POST" style="display: inline;">
+                    <button type="submit" class="btn-outline" style="font-size: 0.74rem; padding: 4px 10px; color: #ef4444;">Revoke</button>
+                </form>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Security Audit Log Card -->
+<div class="card" style="margin-top: 24px;">
+    <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 14px; display: flex; align-items: center; gap: 8px;">
+        <i class="fa-solid fa-clipboard-list" style="color: var(--accent-orange);"></i> Security Audit Log
+    </h3>
+    {% if not audit_logs %}
+    <p style="font-size: 0.84rem; color: var(--text-dim);">No security events logged yet.</p>
+    {% else %}
+    <div class="table-responsive" style="overflow-x: auto;">
+        <table class="data-table" style="width: 100%; border-collapse: collapse;">
+            <thead>
+                <tr>
+                    <th>Timestamp</th>
+                    <th>Action</th>
+                    <th>Details</th>
+                    <th>IP Address</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for log in audit_logs %}
+                <tr>
+                    <td style="font-size: 0.78rem; color: var(--text-dim); white-space: nowrap;">{{ log.created_at }}</td>
+                    <td><span style="font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: rgba(249,115,22,0.14); color: #fb923c;">{{ log.action }}</span></td>
+                    <td style="font-size: 0.84rem;">{{ log.details }}</td>
+                    <td style="font-size: 0.78rem; color: var(--text-muted); font-family: var(--font-mono);">{{ log.ip_addr or '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+async function start2faSetup() {
+    const res = await fetch('/profile/2fa/setup', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) return;
+    document.getElementById('setup2faPanel').style.display = 'block';
+    document.getElementById('totpSecretText').textContent = data.secret;
+    const qrBox = document.getElementById('totpQrContainer');
+    qrBox.innerHTML = '';
+    if (window.QRCode) {
+        new QRCode(qrBox, { text: data.otpauth_uri, width: 136, height: 136 });
+    }
+}
+</script>
+
+<!-- ========================================== -->
 <!-- AVATAR PICKER MODAL                        -->
 <!-- ========================================== -->
 <div class="modal-overlay" id="avatarModal" style="display: none;">
@@ -268,6 +436,14 @@
         </p>
 
         <form action="{{ url_for('delete_account') }}" method="POST">
+            {% if has_password %}
+            <div style="margin-bottom: 14px;">
+                <label style="display: block; font-size: 0.78rem; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">
+                    Enter your current password to authorize deletion:
+                </label>
+                <input type="password" name="confirm_password" class="form-input" placeholder="Current password" required style="border-color: rgba(239, 68, 68, 0.4);">
+            </div>
+            {% endif %}
             <div style="margin-bottom: 20px;">
                 <label style="display: block; font-size: 0.78rem; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">
                     Type your account name <strong style="color: #ef4444; letter-spacing: 0.02em;">{{ user.name }}</strong> below to confirm:

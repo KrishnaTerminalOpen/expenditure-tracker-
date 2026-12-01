@@ -580,6 +580,57 @@ def init_db(force=False):
     )
     """)
 
+    # Module 9: Security Hardening (2FA columns on users, active sessions, login attempts, audit logs)
+    cursor.execute("PRAGMA table_info(users)")
+    user_cols = [col[1] for col in cursor.fetchall()]
+    for col_name, col_def in [
+        ("two_factor_enabled", "INTEGER DEFAULT 0"),
+        ("two_factor_secret", "TEXT"),
+        ("two_factor_backup_codes", "TEXT"),
+    ]:
+        if col_name not in user_cols:
+            try:
+                cursor.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+                conn.commit()
+            except Exception as e:
+                print(f"Migration note (users.{col_name}): {e}")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS user_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        session_token TEXT UNIQUE NOT NULL,
+        user_agent TEXT,
+        ip_addr TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        is_revoked INTEGER DEFAULT 0,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS login_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        identifier TEXT UNIQUE NOT NULL,
+        failed_count INTEGER DEFAULT 0,
+        locked_until INTEGER DEFAULT 0,
+        updated_at INTEGER NOT NULL
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        details TEXT,
+        ip_addr TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
     # Seed default account for every user and link existing unassigned expenses
     try:
         cursor.execute("SELECT id FROM users")

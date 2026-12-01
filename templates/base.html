@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>{% block title %}SpendWise - Intelligent Financial Tracking{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23f97316'/><path d='M30 68V48M50 68V32M70 68V42' stroke='white' stroke-width='9' stroke-linecap='round'/></svg>">
     <meta name="description" content="SpendWise is a modern personal finance and expense management dashboard built entirely in Python.">
@@ -1637,6 +1638,37 @@
         document.addEventListener('DOMContentLoaded', function() {
             attachSmartCategorizer('quickAddExpenseForm');
             attachSmartCategorizer('mainAddExpenseForm');
+
+            // Inject CSRF token into all POST forms & fetch requests
+            const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+            if (csrfToken) {
+                document.querySelectorAll('form[method="POST"], form[method="post"]').forEach(f => {
+                    if (!f.querySelector('input[name="csrf_token"]')) {
+                        const hid = document.createElement('input');
+                        hid.type = 'hidden';
+                        hid.name = 'csrf_token';
+                        hid.value = csrfToken;
+                        f.appendChild(hid);
+                    }
+                });
+
+                const prevFetch = window.fetch;
+                if (prevFetch) {
+                    window.fetch = function(resource, init) {
+                        init = init || {};
+                        const method = (init.method || 'GET').toUpperCase();
+                        if (method !== 'GET' && method !== 'HEAD') {
+                            if (init.headers instanceof Headers) {
+                                if (!init.headers.has('X-CSRF-Token')) init.headers.set('X-CSRF-Token', csrfToken);
+                            } else {
+                                init.headers = Object.assign({}, init.headers || {}, { 'X-CSRF-Token': csrfToken });
+                            }
+                        }
+                        return prevFetch(resource, init);
+                    };
+                }
+            }
         });
     </script>
 </body>

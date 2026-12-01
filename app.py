@@ -17,6 +17,7 @@ import csv
 import json
 import time
 import base64
+import secrets
 from datetime import datetime, date, timedelta
 from functools import wraps
 from flask import (
@@ -40,12 +41,28 @@ from split_service import (
     simplify_debts_min_transactions,
 )
 from receipt_service import validate_receipt_file, extract_receipt_fields
+from security_service import (
+    generate_totp_secret,
+    verify_totp_code,
+    build_otpauth_uri,
+    generate_backup_codes,
+    consume_backup_code,
+    check_login_lockout,
+    record_login_failure,
+    clear_login_failures,
+    parse_device_label,
+    create_user_session,
+    log_audit_event,
+)
 
 # Load environment variables from .env file
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "spendwise-super-secret-production-key-2026")
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = (os.getenv("VERCEL") == "1" or os.getenv("HTTPS_ONLY") == "1")
 GOOGLE_CLIENT_ID = os.getenv(
     "GOOGLE_CLIENT_ID", 
     "783317210882-p01hrecg6m83ihgj9i5lo97f2fhpirri.apps.googleusercontent.com"
@@ -470,19 +487,65 @@ def inject_user_context():
         except Exception:
             user_accounts = []
 
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+
     return {
         'current_user': user,
         'budget_is_set': budget_set,
         'google_client_id': GOOGLE_CLIENT_ID,
         'unread_notifs_count': unread_count,
-        'user_accounts': user_accounts
+        'user_accounts': user_accounts,
+        'csrf_token': session["csrf_token"]
     }
+
+@app.after_request
+def apply_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("X-XSS-Protection", "1; mode=block")
+    if request.is_secure or os.getenv("VERCEL") == "1":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 @app.before_request
 def enforce_compulsory_budget():
     # Allow static assets without check
     if request.path.startswith('/static'):
         return None
+
+    # CSRF protection for state-changing requests (skipped only in unit test mode)
+    if request.method in ('POST', 'PUT', 'DELETE') and not app.config.get('TESTING'):
+        if request.path != '/auth/google':
+            sent_token = (
+                request.headers.get('X-CSRF-Token')
+                or request.form.get('csrf_token')
+                or (request.get_json(silent=True) or {}).get('csrf_token')
+            )
+            expected = session.get('csrf_token')
+            if expected and sent_token != expected:
+                if request.is_json or request.path.startswith('/api/'):
+                    return jsonify({"error": "Invalid or missing CSRF token."}), 403
+                flash("Security check failed (CSRF). Please refresh and try again.", "danger")
+                return redirect(request.referrer or url_for('login'))
+
+    # Verify session has not been revoked
+    if 'user_id' in session and session.get('session_token'):
+        try:
+            conn = get_db()
+            srow = conn.execute(
+                "SELECT is_revoked FROM user_sessions WHERE session_token = ? AND user_id = ?",
+                (session['session_token'], session['user_id'])
+            ).fetchone()
+            conn.close()
+            if srow and srow['is_revoked'] == 1:
+                session.clear()
+                flash("Your session was revoked from another device. Please sign in again.", "warning")
+                return redirect(url_for('login'))
+        except Exception:
+            pass
 
     # Endpoints always permitted even when monthly budget is not configured
     exempt_endpoints = {
@@ -731,15 +794,26 @@ def login():
             client_budget = 0.0
 
         conn = get_db()
+        ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+
+        is_locked, rem_secs = check_login_lockout(conn, email, ip_addr)
+        if is_locked:
+            conn.close()
+            rem_mins = max(1, (rem_secs + 59) // 60)
+            flash(f"Too many failed login attempts. Account temporarily locked for {rem_mins} minute(s).", "danger")
+            return render_template('auth.html', active_tab='login', email=email), 429
+
         user = conn.execute("SELECT * FROM users WHERE LOWER(email) = LOWER(?)", (email,)).fetchone()
 
         if user and check_pw(password, user['password_hash']):
+            clear_login_failures(conn, email, ip_addr)
             user_id = user['id']
             user_name = user['name']
             user_email = user['email']
             user_google_id = user['google_id']
             user_avatar = user['avatar']
             user_budget = float(user['monthly_budget'] or 0.0)
+            two_fa_enabled = int(user['two_factor_enabled'] or 0)
 
             # Check if cookie has a saved budget for this user
             cookie_budget_raw = request.cookies.get('spendwise_saved_budget')
@@ -758,6 +832,15 @@ def login():
                 conn.commit()
                 user_budget = client_budget
 
+            if two_fa_enabled == 1:
+                conn.close()
+                session.clear()
+                session['pending_2fa_user_id'] = user_id
+                session['pending_2fa_budget'] = user_budget
+                return redirect(url_for('login_2fa'))
+
+            sess_token = create_user_session(conn, user_id, request.headers.get('User-Agent', ''), ip_addr)
+            log_audit_event(conn, user_id, 'LOGIN', 'Password login succeeded', ip_addr)
             conn.close()
 
             session.clear()  # Clear any stale session data before logging in
@@ -767,6 +850,7 @@ def login():
             session['google_id'] = user_google_id
             session['user_avatar'] = user_avatar
             session['monthly_budget'] = user_budget
+            session['session_token'] = sess_token
 
             # Any user who logs in ALWAYS lands directly inside on the Dashboard!
             flash(f"Welcome back, {user_name}!", "success")
@@ -777,10 +861,16 @@ def login():
                 resp.set_cookie('spendwise_budget_set', 'true', max_age=31536000, httponly=False, samesite='Lax')
             return resp
         else:
+            fail_cnt, locked_until = record_login_failure(conn, email, ip_addr)
+            if user:
+                log_audit_event(conn, user['id'], 'LOGIN_FAILED', f'Failed password attempt ({fail_cnt}/5)', ip_addr)
             conn.close()
             incorrect_pw = bool(user)
+            if locked_until:
+                flash("Too many failed login attempts. Your login is locked for 15 minutes.", "danger")
+                return render_template('auth.html', active_tab='login', email=email, incorrect_pw=incorrect_pw), 429
             if incorrect_pw:
-                flash("Incorrect password entered for this account.", "danger")
+                flash(f"Incorrect password entered for this account (attempt {fail_cnt}/5).", "danger")
             else:
                 flash("Invalid email or password. Please try again.", "danger")
             return render_template('auth.html', active_tab='login', email=email, incorrect_pw=incorrect_pw)
@@ -789,6 +879,55 @@ def login():
     # Always render the login page when visiting /login
     email = request.args.get('email', '').strip()
     return render_template('auth.html', active_tab='login', email=email)
+
+@app.route('/login/2fa', methods=['GET', 'POST'])
+def login_2fa():
+    pending_uid = session.get('pending_2fa_user_id')
+    if not pending_uid:
+        return redirect(url_for('login'))
+
+    if request.method == 'POST':
+        code = request.form.get('code', '').strip()
+        conn = get_db()
+        user = conn.execute("SELECT * FROM users WHERE id = ?", (pending_uid,)).fetchone()
+        if not user:
+            conn.close()
+            session.clear()
+            return redirect(url_for('login'))
+
+        ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+        valid_totp = verify_totp_code(user['two_factor_secret'], code)
+        valid_backup = False
+        if not valid_totp:
+            valid_backup, updated_codes = consume_backup_code(user['two_factor_backup_codes'], code)
+            if valid_backup:
+                conn.execute("UPDATE users SET two_factor_backup_codes = ? WHERE id = ?", (updated_codes, user['id']))
+                conn.commit()
+
+        if valid_totp or valid_backup:
+            sess_token = create_user_session(conn, user['id'], request.headers.get('User-Agent', ''), ip_addr)
+            log_audit_event(conn, user['id'], 'LOGIN_2FA', '2FA verification succeeded' + (' (backup code)' if valid_backup else ''), ip_addr)
+            conn.close()
+
+            pending_budget = float(session.get('pending_2fa_budget') or user['monthly_budget'] or 0.0)
+            session.clear()
+            session['user_id'] = user['id']
+            session['user_name'] = user['name']
+            session['user_email'] = user['email']
+            session['google_id'] = user['google_id']
+            session['user_avatar'] = user['avatar']
+            session['monthly_budget'] = pending_budget
+            session['session_token'] = sess_token
+
+            flash(f"Welcome back, {user['name']}!", "success")
+            return redirect(url_for('dashboard'))
+
+        log_audit_event(conn, user['id'], 'LOGIN_2FA_FAILED', 'Invalid 2FA code entered', ip_addr)
+        conn.close()
+        flash("Invalid 2FA or backup code. Please try again.", "danger")
+
+    return render_template('verify_2fa.html')
+
 
 @app.route('/reset-password', methods=['GET', 'POST'])
 def reset_password():
@@ -827,6 +966,8 @@ def reset_password():
 
     pw_hash = hash_pw(new_password)
     conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pw_hash, user['id']))
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    log_audit_event(conn, user['id'], 'PASSWORD_CHANGE', 'Password updated via reset flow', ip_addr)
     conn.commit()
     conn.close()
     invalidate_user_cache(uid)
@@ -991,6 +1132,18 @@ def first_transaction():
 
 @app.route('/logout')
 def logout():
+    uid = session.get('user_id')
+    tok = session.get('session_token')
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    if uid:
+        try:
+            conn = get_db()
+            if tok:
+                conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE session_token = ? AND user_id = ?", (tok, uid))
+            log_audit_event(conn, uid, 'LOGOUT', 'User signed out', ip_addr)
+            conn.close()
+        except Exception:
+            pass
     session.clear()
     flash("You have been signed out.", "info")
     return redirect(url_for('login'))
@@ -1035,13 +1188,190 @@ def profile():
     # Stats for profile card
     total_spent = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE user_id = ?", (user['id'],)).fetchone()[0]
     total_txns = conn.execute("SELECT COUNT(*) FROM expenses WHERE user_id = ?", (user['id'],)).fetchone()[0]
+
+    # Active sessions & audit log
+    sess_rows = conn.execute(
+        "SELECT id, session_token, user_agent, ip_addr, created_at, last_seen FROM user_sessions WHERE user_id = ? AND is_revoked = 0 ORDER BY id DESC LIMIT 15",
+        (user['id'],)
+    ).fetchall()
+    curr_tok = session.get('session_token')
+    active_sessions = [
+        {
+            "id": r['id'],
+            "device": parse_device_label(r['user_agent']),
+            "ip_addr": r['ip_addr'] or 'Unknown',
+            "created_at": r['created_at'],
+            "is_current": bool(curr_tok and r['session_token'] == curr_tok),
+        }
+        for r in sess_rows
+    ]
+
+    audit_logs = conn.execute(
+        "SELECT action, details, ip_addr, created_at FROM audit_logs WHERE user_id = ? ORDER BY id DESC LIMIT 25",
+        (user['id'],)
+    ).fetchall()
+
+    has_password = bool(user['password_hash'] and not str(user['password_hash']).startswith('google_oauth_'))
+    two_factor_enabled = int(user['two_factor_enabled'] or 0) == 1
     conn.close()
     return render_template(
         'profile.html',
         user=user,
         current_page='profile',
         total_spent=total_spent,
-        total_txns=total_txns
+        total_txns=total_txns,
+        active_sessions=active_sessions,
+        audit_logs=audit_logs,
+        has_password=has_password,
+        two_factor_enabled=two_factor_enabled,
+        new_backup_codes=session.pop('new_backup_codes', None)
+    )
+
+
+@app.route('/profile/2fa/setup', methods=['POST'])
+@login_required
+def setup_2fa():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Authentication required"}), 401
+    secret = generate_totp_secret()
+    session['pending_setup_2fa_secret'] = secret
+    uri = build_otpauth_uri(user['email'], secret, issuer="SpendWise")
+    return jsonify({"secret": secret, "otpauth_uri": uri})
+
+
+@app.route('/profile/2fa/enable', methods=['POST'])
+@login_required
+def enable_2fa():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    secret = session.get('pending_setup_2fa_secret')
+    code = request.form.get('code', '').strip()
+    if not secret or not verify_totp_code(secret, code):
+        flash("Invalid 6-digit verification code. Please try setting up 2FA again.", "danger")
+        return redirect(url_for('profile'))
+
+    plain_codes, hashed_codes = generate_backup_codes(8)
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+    conn.execute(
+        "UPDATE users SET two_factor_enabled = 1, two_factor_secret = ?, two_factor_backup_codes = ? WHERE id = ?",
+        (secret, json.dumps(hashed_codes), user['id'])
+    )
+    log_audit_event(conn, user['id'], '2FA_ENABLED', 'Two-factor authentication enabled', ip_addr)
+    conn.commit()
+    conn.close()
+    session.pop('pending_setup_2fa_secret', None)
+    session['new_backup_codes'] = plain_codes
+    flash("Two-Factor Authentication (2FA) is now enabled! Save your backup codes below.", "success")
+    return redirect(url_for('profile'))
+
+
+@app.route('/profile/2fa/disable', methods=['POST'])
+@login_required
+def disable_2fa():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    password = request.form.get('password', '').strip()
+    has_pw = bool(user['password_hash'] and not str(user['password_hash']).startswith('google_oauth_'))
+    if has_pw and not check_pw(password, user['password_hash']):
+        flash("Incorrect password. 2FA was not disabled.", "danger")
+        return redirect(url_for('profile'))
+
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+    conn.execute(
+        "UPDATE users SET two_factor_enabled = 0, two_factor_secret = NULL, two_factor_backup_codes = NULL WHERE id = ?",
+        (user['id'],)
+    )
+    log_audit_event(conn, user['id'], '2FA_DISABLED', 'Two-factor authentication disabled', ip_addr)
+    conn.commit()
+    conn.close()
+    flash("Two-Factor Authentication has been disabled.", "info")
+    return redirect(url_for('profile'))
+
+
+@app.route('/profile/sessions/revoke/<int:sess_id>', methods=['POST'])
+@login_required
+def revoke_session(sess_id):
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+    conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE id = ? AND user_id = ?", (sess_id, user['id']))
+    log_audit_event(conn, user['id'], 'SESSION_REVOKED', f'Revoked session #{sess_id}', ip_addr)
+    conn.commit()
+    conn.close()
+    flash("Session revoked.", "info")
+    return redirect(url_for('profile'))
+
+
+@app.route('/profile/sessions/revoke-others', methods=['POST'])
+@login_required
+def revoke_other_sessions():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    curr_tok = session.get('session_token') or ''
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+    conn.execute(
+        "UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND session_token != ?",
+        (user['id'], curr_tok)
+    )
+    log_audit_event(conn, user['id'], 'SESSION_REVOKED', 'Revoked all other active sessions', ip_addr)
+    conn.commit()
+    conn.close()
+    flash("All other sessions have been signed out.", "success")
+    return redirect(url_for('profile'))
+
+
+@app.route('/profile/export-json')
+@login_required
+def export_all_data_json():
+    user = get_current_user()
+    if not user:
+        return redirect(url_for('login'))
+    uid = user['id']
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    conn = get_db()
+
+    def fetch_dicts(query, params=(uid,)):
+        return [dict(r) for r in conn.execute(query, params).fetchall()]
+
+    export_payload = {
+        "exported_at": datetime.now().isoformat(),
+        "user": {
+            "id": user['id'],
+            "name": user['name'],
+            "email": user['email'],
+            "currency": user['currency'],
+            "monthly_budget": user['monthly_budget'],
+            "theme": user['theme'],
+            "two_factor_enabled": bool(user['two_factor_enabled']),
+            "created_at": str(user['created_at'] or ''),
+        },
+        "accounts": fetch_dicts("SELECT * FROM accounts WHERE user_id = ?"),
+        "expenses": fetch_dicts("SELECT * FROM expenses WHERE user_id = ?"),
+        "income": fetch_dicts("SELECT * FROM income WHERE user_id = ?"),
+        "transfers": fetch_dicts("SELECT * FROM transfers WHERE user_id = ?"),
+        "categories": fetch_dicts("SELECT * FROM categories WHERE user_id = ?"),
+        "payment_methods": fetch_dicts("SELECT * FROM payment_methods WHERE user_id = ?"),
+        "subscriptions": fetch_dicts("SELECT * FROM subscriptions WHERE user_id = ?"),
+        "savings_goals": fetch_dicts("SELECT * FROM savings_goals WHERE user_id = ?"),
+        "split_groups": fetch_dicts("SELECT * FROM split_groups WHERE user_id = ?"),
+        "audit_logs": fetch_dicts("SELECT action, details, ip_addr, created_at FROM audit_logs WHERE user_id = ? ORDER BY id DESC"),
+    }
+    log_audit_event(conn, uid, 'EXPORT_JSON', 'Downloaded full account data as JSON', ip_addr)
+    conn.close()
+
+    return Response(
+        json.dumps(export_payload, indent=2, default=str),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=spendwise_data_export.json"}
     )
 
 @app.route('/account/delete', methods=['POST'])
@@ -1055,9 +1385,16 @@ def delete_account():
     uid = user['id']
     user_name = user['name']
 
-    # Confirmation verification: user must type their account name
+    # Safe Delete Account: require password confirmation (for password accounts) + name confirmation
     confirm_name = request.form.get('confirm_name', '').strip()
-    if not confirm_name or confirm_name.lower() != (user_name or '').strip().lower():
+    confirm_password = request.form.get('confirm_password', '').strip()
+    has_pw = bool(user['password_hash'] and not str(user['password_hash']).startswith('google_oauth_'))
+
+    if has_pw:
+        if not confirm_password or not check_pw(confirm_password, user['password_hash']):
+            flash("Incorrect password. Account deletion aborted.", "danger")
+            return redirect(url_for('profile'))
+    elif not confirm_name or confirm_name.lower() != (user_name or '').strip().lower():
         flash(f"Confirmation failed. Please type your account name '{user_name}' to confirm deletion.", "danger")
         return redirect(url_for('profile'))
 
@@ -1065,14 +1402,28 @@ def delete_account():
     cursor = conn.cursor()
 
     try:
-        # Cascade delete all user records
+        # Cascade delete all user records across all modules
+        cursor.execute("DELETE FROM split_shares WHERE split_expense_id IN (SELECT id FROM split_expenses WHERE user_id = ?)", (uid,))
+        cursor.execute("DELETE FROM split_expenses WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM split_settlements WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM split_members WHERE group_id IN (SELECT id FROM split_groups WHERE user_id = ?)", (uid,))
+        cursor.execute("DELETE FROM split_groups WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM receipts WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM category_training_data WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM ai_chat_messages WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM ai_rate_limits WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM transfers WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM income WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM expenses WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM accounts WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM savings_contributions WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM savings_goals WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM subscriptions WHERE user_id = ?", (uid,))
-        cursor.execute("DELETE FROM expenses WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM notifications WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM categories WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM payment_methods WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM user_sessions WHERE user_id = ?", (uid,))
+        cursor.execute("DELETE FROM audit_logs WHERE user_id = ?", (uid,))
         cursor.execute("DELETE FROM users WHERE id = ?", (uid,))
         conn.commit()
     except Exception as e:
@@ -2448,6 +2799,10 @@ def export_csv():
         WHERE user_id = ?
         ORDER BY expense_date DESC
     """, (user['id'],)).fetchall()
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    log_audit_event(conn, user['id'], 'EXPORT_PDF', f'Exported {len(rows)} expenses to PDF', ip_addr)
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    log_audit_event(conn, user['id'], 'EXPORT_CSV', f'Exported {len(rows)} expenses to CSV', ip_addr)
     conn.close()
 
     output = io.StringIO()
@@ -2475,6 +2830,8 @@ def export_pdf():
         WHERE user_id = ?
         ORDER BY expense_date DESC
     """, (user['id'],)).fetchall()
+    ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+    log_audit_event(conn, user['id'], 'EXPORT_PDF', f'Exported {len(rows)} expenses to PDF', ip_addr)
 
     total_expenses = sum(r['amount'] for r in rows)
     highest_expense = max([r['amount'] for r in rows], default=0.0)

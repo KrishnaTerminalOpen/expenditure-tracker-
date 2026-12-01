@@ -914,6 +914,7 @@
                 </div>
 
                 <form id="loginForm" action="{{ url_for('login') }}" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <input type="hidden" name="client_budget" id="loginClientBudget">
                     <input type="hidden" name="client_budget_set" id="loginClientBudgetSet">
                     <div class="form-input-container">
@@ -1009,6 +1010,7 @@
                 </div>
 
                 <form id="registerForm" action="{{ url_for('register') }}" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                         <div class="form-input-container">
                             <label for="reg-name">Full Name</label>
@@ -1432,6 +1434,7 @@
             </div>
 
             <form action="{{ url_for('reset_password') }}" method="POST" id="resetPasswordForm" onsubmit="return validateResetPassword()">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <div class="form-input-container">
                     <label for="resetEmailInput">Account Email Address</label>
                     <div class="input-icon-box">
