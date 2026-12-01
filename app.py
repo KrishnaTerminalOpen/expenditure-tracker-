@@ -4631,8 +4631,7 @@ def assistant():
             'created_at': h['created_at']
         })
 
-    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    ai_configured = bool(api_key and api_key != "your-gemini-api-key-here")
+    ai_configured = True
 
     return render_template(
         'assistant.html',

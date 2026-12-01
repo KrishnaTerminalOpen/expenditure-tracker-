@@ -4,11 +4,13 @@ Provides LLM function-calling over strictly scoped, parameterized backend querie
 Never allows raw SQL from the model. Expense creation always returns a confirmation draft.
 """
 import os
+import re
 import json
 import time
 import calendar
 from datetime import datetime, date, timedelta
 import requests
+from categorizer import SmartCategorizer
 
 RATE_LIMIT_PER_MINUTE = 15
 RATE_LIMIT_PER_DAY = 100
@@ -473,25 +475,185 @@ def _execute_tool(conn, user_id, name, args):
     return {"error": f"Unknown tool: {name}"}
 
 
+def _extract_date_range(text_lower: str, today: date) -> tuple[str | None, str | None, str]:
+    """Parses relative date ranges from natural language."""
+    if "today" in text_lower:
+        d = today.strftime("%Y-%m-%d")
+        return d, d, "today"
+    if "yesterday" in text_lower:
+        d = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+        return d, d, "yesterday"
+    if "last week" in text_lower or "past week" in text_lower or "7 days" in text_lower:
+        return (today - timedelta(days=7)).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"), "the last 7 days"
+    if "this week" in text_lower:
+        start = today - timedelta(days=today.weekday())
+        return start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"), "this week"
+    if "last month" in text_lower:
+        first_this = today.replace(day=1)
+        last_prev = first_this - timedelta(days=1)
+        first_prev = last_prev.replace(day=1)
+        return first_prev.strftime("%Y-%m-%d"), last_prev.strftime("%Y-%m-%d"), "last month"
+    if "this month" in text_lower:
+        return today.replace(day=1).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"), "this month"
+    return today.replace(day=1).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"), "this month"
+
+
+def _match_category_from_text(conn, user_id: int, text_lower: str) -> str | None:
+    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = ?", (user_id,)).fetchall()
+    cat_names = [r["name"] for r in cat_rows] or [
+        "Food & Dining", "Shopping", "Transport", "Bills & Utilities",
+        "Entertainment", "Education", "Health", "Others"
+    ]
+    alias_map = {
+        "food": "Food & Dining", "dining": "Food & Dining", "eat": "Food & Dining", "restaurant": "Food & Dining",
+        "shop": "Shopping", "shopping": "Shopping", "grocery": "Shopping", "groceries": "Shopping",
+        "transport": "Transport", "travel": "Transport", "cab": "Transport", "fuel": "Transport",
+        "bill": "Bills & Utilities", "bills": "Bills & Utilities", "utility": "Bills & Utilities", "utilities": "Bills & Utilities",
+        "movie": "Entertainment", "entertainment": "Entertainment",
+        "health": "Health", "medical": "Health", "medicine": "Health", "gym": "Health",
+        "education": "Education", "study": "Education", "course": "Education",
+    }
+    for c in cat_names:
+        if c.lower() in text_lower:
+            return c
+    for kw, target in alias_map.items():
+        if re.search(rf"\b{re.escape(kw)}\b", text_lower):
+            for c in cat_names:
+                if target.lower() == c.lower() or kw in c.lower():
+                    return c
+            return target
+    return None
+
+
+def _run_local_nlp_assistant(conn, user_id: int, user_message: str) -> dict:
+    """
+    Built-in deterministic NLP + tool router over the 4 predefined backend functions.
+    Works seamlessly even when GEMINI_API_KEY is not configured.
+    """
+    msg = (user_message or "").strip()
+    low = msg.lower()
+    today = date.today()
+
+    # 1. Natural-Language Expense Logging Intent
+    log_verb = re.search(r"\b(spent|paid|bought|log|add|record|ordered)\b", low)
+    amt_match = re.search(r"(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)", low)
+    is_question = "?" in msg or low.startswith(("how ", "what ", "which ", "am i", "show ", "list ", "when "))
+    if log_verb and amt_match and not is_question:
+        amount = float(amt_match.group(1))
+        exp_date = today.strftime("%Y-%m-%d")
+        if "yesterday" in low:
+            exp_date = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        pm = "UPI"
+        if "cash" in low:
+            pm = "Cash"
+        elif "credit" in low:
+            pm = "Credit Card"
+        elif "debit" in low:
+            pm = "Debit Card"
+        elif "bank" in low or "transfer" in low:
+            pm = "Bank Transfer"
+
+        # Extract title after 'on' or 'for', stripping payment/date phrases
+        title_m = re.search(r"(?:on|for)\s+([a-z0-9\s&'\-]+?)(?:\s+(?:via|using|by|with|on|today|yesterday)\b|$)", msg, re.IGNORECASE)
+        title = title_m.group(1).strip().title() if title_m else "Expense"
+        if not title or len(title) < 2:
+            title = "Expense"
+
+        cat_pred = SmartCategorizer().predict(f"{title} {msg}")
+        draft_res = tool_create_expense_draft(
+            conn,
+            user_id,
+            title=title,
+            amount=amount,
+            category=cat_pred["category"],
+            payment_method=pm,
+            expense_date=exp_date,
+        )
+        if draft_res.get("requires_confirmation"):
+            d = draft_res["expense_draft"]
+            return {
+                "reply": (
+                    f"I've prepared an expense draft for **{d['title']}** (₹{d['amount']:,.2f}, {d['category']}, {d['payment_method']}, {d['expense_date']}). "
+                    "Please review and click **Confirm & Save** below."
+                ),
+                "pending_draft": d,
+                "fallback": False,
+            }
+
+    # 2. Budget Status Intent
+    if any(k in low for k in ["budget", "on track", "remaining", "limit", "overrun", "pace"]):
+        b = tool_get_budget_status(conn, user_id)
+        if b["monthly_budget"] <= 0:
+            return {
+                "reply": f"You've spent **₹{b['total_spent']:,.0f}** this month ({b['month']}). You haven't set a monthly budget limit yet — you can set one on the Budget page.",
+                "pending_draft": None,
+                "fallback": False,
+            }
+        status_txt = "on track" if b["on_track"] else "over pace"
+        return {
+            "reply": (
+                f"You are **{status_txt}** for {b['month']}.\n"
+                f"• Spent: **₹{b['total_spent']:,.0f}** ({b['percent_used']}% of ₹{b['monthly_budget']:,.0f})\n"
+                f"• Remaining: **₹{b['remaining_budget']:,.0f}** ({b['days_remaining']} days left)\n"
+                f"• Projected month-end: **₹{b['projected_month_end']:,.0f}**"
+            ),
+            "pending_draft": None,
+            "fallback": False,
+        }
+
+    # 3. Biggest / Highest / Recent Expenses Intent
+    start_d, end_d, period_label = _extract_date_range(low, today)
+    matched_cat = _match_category_from_text(conn, user_id, low)
+
+    if any(k in low for k in ["biggest", "largest", "highest", "most expensive", "top expense", "max"]):
+        res = tool_list_expenses(conn, user_id, start_date=start_d, end_date=end_d, category=matched_cat, sort_by="amount_desc", limit=3)
+        exps = res.get("expenses") or []
+        if not exps:
+            return {
+                "reply": f"No expenses found for {period_label}" + (f" in {matched_cat}" if matched_cat else "") + ".",
+                "pending_draft": None,
+                "fallback": False,
+            }
+        top = exps[0]
+        reply = f"Your biggest expense {period_label} is **{top['title']}** for **₹{top['amount']:,.0f}** ({top['category']}, {top['date']})."
+        if len(exps) > 1:
+            others = ", ".join(f"{e['title']} (₹{e['amount']:,.0f})" for e in exps[1:])
+            reply += f"\nNext highest: {others}."
+        return {"reply": reply, "pending_draft": None, "fallback": False}
+
+    if any(k in low for k in ["list", "recent", "last few", "transactions", "show me"]):
+        res = tool_list_expenses(conn, user_id, start_date=start_d, end_date=end_d, category=matched_cat, sort_by="date_desc", limit=5)
+        exps = res.get("expenses") or []
+        if not exps:
+            return {"reply": f"No expenses recorded for {period_label}.", "pending_draft": None, "fallback": False}
+        lines = [f"• {e['title']}: **₹{e['amount']:,.0f}** ({e['category']}, {e['date']})" for e in exps]
+        return {"reply": f"Here are your latest expenses ({period_label}):\n" + "\n".join(lines), "pending_draft": None, "fallback": False}
+
+    # 4. Spending Summary Intent (default for "how much did I spend...")
+    summary = tool_get_spending_summary(conn, user_id, start_date=start_d, end_date=end_d, category=matched_cat)
+    cat_label = f" on **{matched_cat}**" if matched_cat else ""
+    if summary["transaction_count"] == 0:
+        return {
+            "reply": f"You have **₹0** recorded{cat_label} for {period_label}.",
+            "pending_draft": None,
+            "fallback": False,
+        }
+    reply = f"You spent **₹{summary['total_spent']:,.0f}**{cat_label} across **{summary['transaction_count']}** transaction(s) in {period_label}."
+    if not matched_cat and summary["by_category"]:
+        top_cats = ", ".join(f"{c['category']} (₹{c['total']:,.0f})" for c in summary["by_category"][:3])
+        reply += f"\nTop categories: {top_cats}."
+    return {"reply": reply, "pending_draft": None, "fallback": False}
+
+
 def run_assistant_turn(conn, user_id, user_message, history_rows):
     """
-    Runs one AI assistant turn using Gemini function calling.
-    Returns dict: {
-        "reply": str,
-        "pending_draft": dict | None,
-        "fallback": bool
-    }
+    Runs one AI assistant turn using Gemini function calling when GEMINI_API_KEY is set,
+    and seamlessly uses the built-in local NLP tool router when the key is missing or unavailable.
     """
     api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key or api_key == "your-gemini-api-key-here":
-        return {
-            "reply": (
-                "AI Assistant is currently offline because `GEMINI_API_KEY` is not configured. "
-                "Add your Gemini API key to the `.env` file (or Vercel Environment Variables) to enable natural-language Q&A and smart expense logging."
-            ),
-            "pending_draft": None,
-            "fallback": True,
-        }
+        return _run_local_nlp_assistant(conn, user_id, user_message)
 
     model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -543,14 +705,7 @@ def run_assistant_turn(conn, user_id, user_message, history_rows):
             }
             resp = requests.post(url, json=payload, timeout=20)
             if resp.status_code != 200:
-                return {
-                    "reply": (
-                        "I couldn't reach the AI service right now (status "
-                        f"{resp.status_code}). Please try again in a moment, or log expenses directly from the Expenses page."
-                    ),
-                    "pending_draft": None,
-                    "fallback": True,
-                }
+                return _run_local_nlp_assistant(conn, user_id, user_message)
 
             data = resp.json()
             candidates = data.get("candidates") or []
@@ -598,14 +753,6 @@ def run_assistant_turn(conn, user_id, user_message, history_rows):
             "fallback": True,
         }
     except requests.Timeout:
-        return {
-            "reply": "The AI service timed out while processing your request. Please try again in a moment.",
-            "pending_draft": None,
-            "fallback": True,
-        }
+        return _run_local_nlp_assistant(conn, user_id, user_message)
     except Exception:
-        return {
-            "reply": "The AI Assistant is temporarily unavailable. Please try again shortly or use the standard Expenses & Dashboard pages.",
-            "pending_draft": None,
-            "fallback": True,
-        }
+        return _run_local_nlp_assistant(conn, user_id, user_message)
