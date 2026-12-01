@@ -481,6 +481,74 @@ def init_db(force=False):
     )
     """)
 
+    # Module 6: Split Expenses (Splitwise-style Groups, Members, Shares & Settlements)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS split_groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'trip',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS split_members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        email TEXT,
+        upi_id TEXT,
+        is_self INTEGER DEFAULT 0,
+        FOREIGN KEY (group_id) REFERENCES split_groups (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS split_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        amount REAL NOT NULL,
+        paid_by_member_id INTEGER NOT NULL,
+        split_type TEXT NOT NULL DEFAULT 'equal',
+        expense_date TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (group_id) REFERENCES split_groups (id),
+        FOREIGN KEY (user_id) REFERENCES users (id),
+        FOREIGN KEY (paid_by_member_id) REFERENCES split_members (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS split_shares (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        split_expense_id INTEGER NOT NULL,
+        member_id INTEGER NOT NULL,
+        share_amount REAL NOT NULL,
+        share_pct REAL,
+        FOREIGN KEY (split_expense_id) REFERENCES split_expenses (id),
+        FOREIGN KEY (member_id) REFERENCES split_members (id)
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS split_settlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        from_member_id INTEGER NOT NULL,
+        to_member_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        settled_date TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (group_id) REFERENCES split_groups (id),
+        FOREIGN KEY (user_id) REFERENCES users (id)
+    )
+    """)
+
     # Ensure account_id exists on expenses table
     cursor.execute("PRAGMA table_info(expenses)")
     exp_columns = [col[1] for col in cursor.fetchall()]

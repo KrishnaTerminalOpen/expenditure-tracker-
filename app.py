@@ -33,6 +33,11 @@ from financial_analytics import (
     detect_spending_anomalies,
     compute_financial_health_score,
 )
+from split_service import (
+    compute_shares,
+    compute_member_balances,
+    simplify_debts_min_transactions,
+)
 
 # Load environment variables from .env file
 load_dotenv()
@@ -4280,6 +4285,396 @@ def api_assistant_clear():
         return jsonify({"success": True})
     finally:
         conn.close()
+
+
+# ==========================================
+# MODULE 6: SPLIT EXPENSES (SPLITWISE-STYLE)
+# ==========================================
+
+@app.route('/splits')
+@login_required
+def splits():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    conn = get_db()
+
+    groups = conn.execute("""
+        SELECT g.*,
+               (SELECT COUNT(*) FROM split_members m WHERE m.group_id = g.id) AS member_count,
+               (SELECT COALESCE(SUM(e.amount), 0.0) FROM split_expenses e WHERE e.group_id = g.id) AS total_spend
+        FROM split_groups g
+        WHERE g.user_id = ?
+        ORDER BY g.id DESC
+    """, (uid,)).fetchall()
+
+    selected_group = None
+    req_gid = request.args.get('group_id', '').strip()
+    if groups:
+        if req_gid:
+            for g in groups:
+                if str(g['id']) == req_gid:
+                    selected_group = g
+                    break
+        if not selected_group:
+            selected_group = groups[0]
+
+    members = []
+    member_balances = []
+    settlement_plan = []
+    activity_feed = []
+
+    if selected_group:
+        gid = selected_group['id']
+        members = conn.execute(
+            "SELECT * FROM split_members WHERE group_id = ? ORDER BY is_self DESC, id ASC",
+            (gid,)
+        ).fetchall()
+        member_ids = [m['id'] for m in members]
+        member_info = {
+            m['id']: {"name": m['name'], "email": m['email'] or "", "upi_id": m['upi_id'] or "", "is_self": m['is_self']}
+            for m in members
+        }
+
+        exp_rows = conn.execute(
+            "SELECT * FROM split_expenses WHERE group_id = ? AND user_id = ? ORDER BY expense_date DESC, id DESC",
+            (gid, uid)
+        ).fetchall()
+        share_rows = conn.execute(
+            """
+            SELECT s.* FROM split_shares s
+            JOIN split_expenses e ON s.split_expense_id = e.id
+            WHERE e.group_id = ? AND e.user_id = ?
+            """,
+            (gid, uid)
+        ).fetchall()
+
+        shares_by_exp = {}
+        for sh in share_rows:
+            shares_by_exp.setdefault(sh['split_expense_id'], []).append(dict(sh))
+
+        expenses_with_shares = []
+        for er in exp_rows:
+            ed = dict(er)
+            ed['shares'] = shares_by_exp.get(er['id'], [])
+            expenses_with_shares.append(ed)
+
+            payer_name = member_info.get(er['paid_by_member_id'], {}).get('name', 'Member')
+            activity_feed.append({
+                "kind": "expense",
+                "title": er['title'],
+                "amount": float(er['amount'] or 0.0),
+                "date": er['expense_date'],
+                "subtitle": f"Paid by {payer_name} • {er['split_type'].title()} split ({len(ed['shares'])} members)",
+                "sort_ts": str(er['expense_date'])
+            })
+
+        sett_rows = conn.execute(
+            "SELECT * FROM split_settlements WHERE group_id = ? AND user_id = ? ORDER BY settled_date DESC, id DESC",
+            (gid, uid)
+        ).fetchall()
+        settlements = [dict(s) for s in sett_rows]
+        for sr in settlements:
+            f_name = member_info.get(sr['from_member_id'], {}).get('name', 'Member')
+            t_name = member_info.get(sr['to_member_id'], {}).get('name', 'Member')
+            activity_feed.append({
+                "kind": "settlement",
+                "title": f"{f_name} paid {t_name}",
+                "amount": float(sr['amount'] or 0.0),
+                "date": sr['settled_date'],
+                "subtitle": "Debt settlement recorded",
+                "sort_ts": str(sr['settled_date'])
+            })
+
+        activity_feed.sort(key=lambda x: x['sort_ts'], reverse=True)
+
+        balances_map = compute_member_balances(member_ids, expenses_with_shares, settlements)
+        for m in members:
+            bal = balances_map.get(m['id'], 0.0)
+            member_balances.append({
+                "id": m['id'],
+                "name": m['name'],
+                "email": m['email'] or "",
+                "upi_id": m['upi_id'] or "",
+                "is_self": m['is_self'],
+                "balance": bal,
+            })
+
+        settlement_plan = simplify_debts_min_transactions(
+            balances_map,
+            member_info=member_info,
+            group_name=selected_group['name']
+        )
+
+    conn.close()
+    return render_template(
+        'splits.html',
+        user=user,
+        current_page='splits',
+        groups=groups,
+        selected_group=selected_group,
+        members=members,
+        member_balances=member_balances,
+        settlement_plan=settlement_plan,
+        activity_feed=activity_feed
+    )
+
+
+@app.route('/splits/groups/add', methods=['POST'])
+@login_required
+def add_split_group():
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    name = request.form.get('name', '').strip()[:80]
+    g_type = request.form.get('type', 'trip').strip()
+    initial_members_raw = request.form.get('initial_members', '').strip()
+
+    if not name:
+        flash("Group name is required.", "danger")
+        return redirect(url_for('splits'))
+
+    conn = get_db()
+    try:
+        cur = conn.execute(
+            "INSERT INTO split_groups (user_id, name, type) VALUES (?, ?, ?)",
+            (uid, name, g_type)
+        )
+        gid = cur.lastrowid
+
+        # Automatically add logged-in user as primary member
+        self_name = (user['name'] or 'You').strip()
+        conn.execute(
+            "INSERT INTO split_members (group_id, name, email, is_self) VALUES (?, ?, ?, 1)",
+            (gid, self_name, user['email'] or '')
+        )
+
+        # Parse comma-separated names or emails
+        if initial_members_raw:
+            for item in initial_members_raw.split(','):
+                token = item.strip()
+                if not token:
+                    continue
+                if '@' in token:
+                    m_name = token.split('@')[0].replace('.', ' ').title()
+                    conn.execute(
+                        "INSERT INTO split_members (group_id, name, email, is_self) VALUES (?, ?, ?, 0)",
+                        (gid, m_name, token)
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO split_members (group_id, name, email, is_self) VALUES (?, ?, '', 0)",
+                        (gid, token[:60])
+                    )
+
+        conn.commit()
+        flash(f"Group '{name}' created!", "success")
+        return redirect(url_for('splits', group_id=gid))
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error creating group: {str(e)}", "danger")
+        return redirect(url_for('splits'))
+    finally:
+        conn.close()
+
+
+@app.route('/splits/groups/<int:group_id>/members/add', methods=['POST'])
+@login_required
+def add_split_member(group_id):
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    name = request.form.get('name', '').strip()[:60]
+    email = request.form.get('email', '').strip()[:120]
+    upi_id = request.form.get('upi_id', '').strip()[:80]
+
+    if not name and email:
+        name = email.split('@')[0].title()
+    if not name:
+        flash("Member name or email is required.", "danger")
+        return redirect(url_for('splits', group_id=group_id))
+
+    conn = get_db()
+    try:
+        grp = conn.execute("SELECT id FROM split_groups WHERE id = ? AND user_id = ?", (group_id, uid)).fetchone()
+        if not grp:
+            flash("Group not found.", "danger")
+            return redirect(url_for('splits'))
+
+        conn.execute(
+            "INSERT INTO split_members (group_id, name, email, upi_id, is_self) VALUES (?, ?, ?, ?, 0)",
+            (group_id, name, email, upi_id)
+        )
+        conn.commit()
+        flash(f"Added {name} to the group.", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error adding member: {str(e)}", "danger")
+    finally:
+        conn.close()
+    return redirect(url_for('splits', group_id=group_id))
+
+
+@app.route('/splits/groups/<int:group_id>/expenses/add', methods=['POST'])
+@login_required
+def add_split_expense(group_id):
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+
+    title = request.form.get('title', '').strip()[:100]
+    try:
+        amount = round(float(request.form.get('amount', 0)), 2)
+    except (ValueError, TypeError):
+        amount = 0.0
+    split_type = request.form.get('split_type', 'equal').strip()
+    expense_date = (request.form.get('expense_date') or date.today().strftime('%Y-%m-%d')).strip()[:10]
+    try:
+        paid_by = int(request.form.get('paid_by_member_id', 0))
+    except (ValueError, TypeError):
+        paid_by = 0
+
+    if not title or amount <= 0 or paid_by <= 0:
+        flash("Please enter a valid title, positive amount, and payer.", "danger")
+        return redirect(url_for('splits', group_id=group_id))
+
+    conn = get_db()
+    try:
+        grp = conn.execute("SELECT id FROM split_groups WHERE id = ? AND user_id = ?", (group_id, uid)).fetchone()
+        if not grp:
+            flash("Group not found.", "danger")
+            return redirect(url_for('splits'))
+
+        members = conn.execute("SELECT id FROM split_members WHERE group_id = ?", (group_id,)).fetchall()
+        valid_mids = {m['id'] for m in members}
+        if paid_by not in valid_mids:
+            flash("Invalid payer selected.", "danger")
+            return redirect(url_for('splits', group_id=group_id))
+
+        selected_mids = []
+        raw_vals = {}
+        for mid in valid_mids:
+            if request.form.get(f'include_member_{mid}') == '1':
+                selected_mids.append(mid)
+                if split_type in ('percentage', 'custom'):
+                    try:
+                        raw_vals[mid] = float(request.form.get(f'split_val_{mid}', 0) or 0)
+                    except (ValueError, TypeError):
+                        raw_vals[mid] = 0.0
+
+        if not selected_mids:
+            selected_mids = list(valid_mids)
+
+        shares_map = compute_shares(amount, split_type, selected_mids, raw_vals)
+
+        cur = conn.execute(
+            """
+            INSERT INTO split_expenses (group_id, user_id, title, amount, paid_by_member_id, split_type, expense_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (group_id, uid, title, amount, paid_by, split_type, expense_date)
+        )
+        split_exp_id = cur.lastrowid
+
+        for mid, (sh_amt, sh_pct) in shares_map.items():
+            conn.execute(
+                """
+                INSERT INTO split_shares (split_expense_id, member_id, share_amount, share_pct)
+                VALUES (?, ?, ?, ?)
+                """,
+                (split_exp_id, mid, sh_amt, sh_pct)
+            )
+
+        conn.commit()
+        flash(f"Shared expense '{title}' (₹{amount:,.2f}) added!", "success")
+    except ValueError as ve:
+        conn.rollback()
+        flash(str(ve), "danger")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error adding shared expense: {str(e)}", "danger")
+    finally:
+        conn.close()
+    return redirect(url_for('splits', group_id=group_id))
+
+
+@app.route('/splits/groups/<int:group_id>/settle', methods=['POST'])
+@login_required
+def settle_split_debt(group_id):
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+
+    try:
+        from_id = int(request.form.get('from_member_id', 0))
+        to_id = int(request.form.get('to_member_id', 0))
+        amount = round(float(request.form.get('amount', 0)), 2)
+    except (ValueError, TypeError):
+        from_id, to_id, amount = 0, 0, 0.0
+
+    if from_id <= 0 or to_id <= 0 or from_id == to_id or amount <= 0:
+        flash("Invalid settlement details.", "danger")
+        return redirect(url_for('splits', group_id=group_id))
+
+    conn = get_db()
+    try:
+        grp = conn.execute("SELECT id FROM split_groups WHERE id = ? AND user_id = ?", (group_id, uid)).fetchone()
+        if not grp:
+            flash("Group not found.", "danger")
+            return redirect(url_for('splits'))
+
+        conn.execute(
+            """
+            INSERT INTO split_settlements (group_id, user_id, from_member_id, to_member_id, amount, settled_date)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (group_id, uid, from_id, to_id, amount, date.today().strftime('%Y-%m-%d'))
+        )
+        conn.commit()
+        flash(f"Settlement of ₹{amount:,.2f} recorded!", "success")
+    except Exception as e:
+        conn.rollback()
+        flash(f"Error recording settlement: {str(e)}", "danger")
+    finally:
+        conn.close()
+    return redirect(url_for('splits', group_id=group_id))
+
+
+@app.route('/splits/groups/<int:group_id>/delete', methods=['POST'])
+@login_required
+def delete_split_group(group_id):
+    user = get_current_user()
+    if not user:
+        session.clear()
+        return redirect(url_for('login'))
+    uid = user['id']
+    conn = get_db()
+    try:
+        grp = conn.execute("SELECT id, name FROM split_groups WHERE id = ? AND user_id = ?", (group_id, uid)).fetchone()
+        if grp:
+            conn.execute(
+                "DELETE FROM split_shares WHERE split_expense_id IN (SELECT id FROM split_expenses WHERE group_id = ?)",
+                (group_id,)
+            )
+            conn.execute("DELETE FROM split_expenses WHERE group_id = ?", (group_id,))
+            conn.execute("DELETE FROM split_settlements WHERE group_id = ?", (group_id,))
+            conn.execute("DELETE FROM split_members WHERE group_id = ?", (group_id,))
+            conn.execute("DELETE FROM split_groups WHERE id = ? AND user_id = ?", (group_id, uid))
+            conn.commit()
+            flash(f"Group '{grp['name']}' deleted.", "info")
+    finally:
+        conn.close()
+    return redirect(url_for('splits'))
 
 
 @app.errorhandler(500)

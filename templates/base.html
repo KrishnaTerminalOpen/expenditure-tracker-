@@ -77,6 +77,10 @@
                         <span>Savings Goals</span>
                         {% if not budget_is_set %}<span class="nav-lock-pill"><i class="fa-solid fa-lock"></i></span>{% endif %}
                     </a>
+                    <a href="{{ url_for('splits') }}" class="nav-item {{ 'active' if current_page == 'splits' else '' }}" id="nav-splits">
+                        <i class="fa-solid fa-users"></i>
+                        <span>Split Expenses</span>
+                    </a>
                     <a href="{{ url_for('analytics') }}" class="nav-item {{ 'active' if current_page == 'analytics' else '' }} {{ 'nav-item-locked' if not budget_is_set else '' }}" id="nav-analytics" {% if not budget_is_set %}onclick="handleLockedNavClick(event)" title="Compulsory: Please set your monthly budget first"{% endif %}>
                         <i class="fa-solid fa-chart-line"></i>
                         <span>Analytics</span>
