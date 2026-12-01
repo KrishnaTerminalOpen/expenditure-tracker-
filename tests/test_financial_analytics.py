@@ -94,12 +94,44 @@ class TestFinancialAnalytics(unittest.TestCase):
             total_expenses=12000,
             total_income=50000,
             mrc_total=2000,
-            recent_daily_totals=[400, 450, 380, 420, 410],
+            recent_daily_totals=[400, 450, 380, 420, 410, 390, 405],
         )
         self.assertGreaterEqual(fhs["score"], 0)
         self.assertLessEqual(fhs["score"], 100)
+        self.assertEqual(fhs["status"], "Excellent")
         self.assertEqual(len(fhs["breakdown"]), 4)
         self.assertEqual(len(fhs["tips"]), 3)
+
+    def test_health_score_excludes_missing_data_and_requires_2_components(self):
+        # Zero income and < 7 days -> savings & stability excluded, normalized over budget + subscriptions
+        fhs = compute_financial_health_score(
+            monthly_budget=20000,
+            total_expenses=19000,
+            total_income=0,
+            mrc_total=5000,
+            recent_daily_totals=[500, 600],
+        )
+        by_key = {b["key"]: b for b in fhs["breakdown"]}
+        self.assertFalse(by_key["savings"]["available"])
+        self.assertIsNone(by_key["savings"]["score"])
+        self.assertEqual(by_key["savings"]["detail"], "Not enough data")
+        self.assertFalse(by_key["stability"]["available"])
+        self.assertIsNone(by_key["stability"]["score"])
+        self.assertEqual(fhs["available_count"], 2)
+        self.assertIsNotNone(fhs["score"])
+        self.assertIn(fhs["status"], ("Excellent", "Good", "Needs attention", "At risk"))
+
+        # Fewer than 2 available components -> Not enough data yet
+        fhs_empty = compute_financial_health_score(
+            monthly_budget=0,
+            total_expenses=1000,
+            total_income=0,
+            mrc_total=0,
+            recent_daily_totals=[500],
+        )
+        self.assertIsNone(fhs_empty["score"])
+        self.assertEqual(fhs_empty["status"], "Not enough data yet")
+        self.assertTrue(fhs_empty["insufficient_data"])
 
     def test_forecast_day_1_with_one_expense(self):
         today = date(2026, 12, 1)

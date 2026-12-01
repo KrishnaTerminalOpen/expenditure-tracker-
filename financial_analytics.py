@@ -439,11 +439,13 @@ def detect_spending_anomalies(expenses_rows, today_date=None):
 def compute_financial_health_score(monthly_budget, total_expenses, total_income, mrc_total, recent_daily_totals):
     """
     Computes a 0-100 Financial Health Score across 4 components (25 pts each):
-    1. Budget Adherence
-    2. Savings Rate
-    3. Subscription Load
-    4. Spending Stability
-    Returns score, status, breakdown list, and 3 specific tips.
+    1. Budget Adherence (requires monthly_budget > 0)
+    2. Savings Rate (requires total_income > 0)
+    3. Subscription Load (requires total_income > 0 or monthly_budget > 0)
+    4. Spending Stability (requires >= 7 days of spending data)
+    Missing-data components are marked 'Not enough data', excluded, and the score is
+    re-normalized over available components. Returns 'Not enough data yet' when < 2
+    components are available.
     """
     budget = float(monthly_budget or 0.0)
     spent = float(total_expenses or 0.0)
@@ -452,6 +454,7 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
 
     # 1. Budget Adherence (0-25)
     if budget > 0:
+        budget_avail = True
         ratio = spent / budget
         if ratio <= 0.75:
             budget_pts = 25
@@ -462,11 +465,13 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
             budget_pts = max(0, round(15 - over * 15))
         budget_detail = f"{round(ratio * 100)}% of ₹{budget:,.0f} budget used"
     else:
-        budget_pts = 15
-        budget_detail = "Monthly budget not set"
+        budget_avail = False
+        budget_pts = None
+        budget_detail = "Not enough data"
 
     # 2. Savings Rate (0-25)
     if income > 0:
+        savings_avail = True
         sav_rate = (income - spent) / income
         if sav_rate >= 0.25:
             savings_pts = 25
@@ -476,12 +481,14 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
             savings_pts = 0
         savings_detail = f"{round(sav_rate * 100, 1)}% net savings rate"
     else:
-        savings_pts = 12
-        savings_detail = "Log monthly income to score savings rate"
+        savings_avail = False
+        savings_pts = None
+        savings_detail = "Not enough data"
 
     # 3. Subscription Load (0-25)
     denom_ref = income if income > 0 else (budget if budget > 0 else 0.0)
     if denom_ref > 0:
+        sub_avail = True
         sub_ratio = subs / denom_ref
         if sub_ratio <= 0.10:
             sub_pts = 25
@@ -491,12 +498,14 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
             sub_pts = max(0, round(10 - min(1.0, (sub_ratio - 0.30) / 0.30) * 10))
         sub_detail = f"₹{subs:,.0f}/mo ({round(sub_ratio * 100, 1)}% of capacity)"
     else:
-        sub_pts = 20 if subs == 0 else 15
-        sub_detail = f"₹{subs:,.0f}/mo recurring"
+        sub_avail = False
+        sub_pts = None
+        sub_detail = "Not enough data"
 
-    # 4. Spending Stability (0-25)
+    # 4. Spending Stability (0-25) — requires >= 7 days of data
     vals = [float(v) for v in (recent_daily_totals or []) if float(v) > 0]
-    if len(vals) >= 4:
+    if len(vals) >= 7:
+        stab_avail = True
         mean_v = sum(vals) / len(vals)
         std_v = math.sqrt(sum((v - mean_v) ** 2 for v in vals) / len(vals))
         cv = (std_v / mean_v) if mean_v > 0 else 0.0
@@ -508,28 +517,37 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
             stab_pts = max(4, round(10 - min(1.0, (cv - 1.5) / 1.5) * 6))
         stab_detail = "Consistent daily pacing" if cv <= 0.7 else "High day-to-day variance"
     else:
-        stab_pts = 20
-        stab_detail = "Building spending baseline"
-
-    total_score = max(0, min(100, budget_pts + savings_pts + sub_pts + stab_pts))
-
-    if total_score >= 80:
-        status, status_class = "Optimal", "positive"
-    elif total_score >= 60:
-        status, status_class = "Healthy", "positive"
-    elif total_score >= 40:
-        status, status_class = "Caution", "warning"
-    else:
-        status, status_class = "Critical", "negative"
+        stab_avail = False
+        stab_pts = None
+        stab_detail = "Not enough data"
 
     breakdown = [
-        {"key": "budget", "label": "Budget Adherence", "score": budget_pts, "max": 25, "detail": budget_detail},
-        {"key": "savings", "label": "Savings Rate", "score": savings_pts, "max": 25, "detail": savings_detail},
-        {"key": "subscriptions", "label": "Subscription Load", "score": sub_pts, "max": 25, "detail": sub_detail},
-        {"key": "stability", "label": "Spending Stability", "score": stab_pts, "max": 25, "detail": stab_detail},
+        {"key": "budget", "label": "Budget Adherence", "score": budget_pts, "max": 25, "available": budget_avail, "detail": budget_detail},
+        {"key": "savings", "label": "Savings Rate", "score": savings_pts, "max": 25, "available": savings_avail, "detail": savings_detail},
+        {"key": "subscriptions", "label": "Subscription Load", "score": sub_pts, "max": 25, "available": sub_avail, "detail": sub_detail},
+        {"key": "stability", "label": "Spending Stability", "score": stab_pts, "max": 25, "available": stab_avail, "detail": stab_detail},
     ]
 
-    # Generate 3 specific, prioritized tips based on lowest scoring components
+    available_components = [c for c in breakdown if c["available"]]
+    if len(available_components) < 2:
+        total_score = None
+        status, status_class = "Not enough data yet", "neutral"
+        insufficient_data = True
+    else:
+        insufficient_data = False
+        earned = sum(c["score"] for c in available_components)
+        max_possible = sum(c["max"] for c in available_components)
+        total_score = max(0, min(100, round((earned / max_possible) * 100)))
+
+        if total_score >= 80:
+            status, status_class = "Excellent", "positive"
+        elif total_score >= 60:
+            status, status_class = "Good", "positive"
+        elif total_score >= 40:
+            status, status_class = "Needs attention", "warning"
+        else:
+            status, status_class = "At risk", "negative"
+
     tip_map = {
         "budget": (
             f"Tighten discretionary spending: you've used {budget_detail}."
@@ -537,21 +555,29 @@ def compute_financial_health_score(monthly_budget, total_expenses, total_income,
         ),
         "savings": (
             "Aim to save at least 20% of monthly income by automating a transfer on payday."
-            if income > 0 else "Record your monthly income on the Income page to track your true savings rate."
+            if income > 0 else "Record your monthly income on the Income page to score your savings rate."
         ),
         "subscriptions": (
             f"Audit recurring bills (₹{subs:,.0f}/mo) and pause any underused subscriptions."
             if subs > 0 else "Keep recurring fixed subscriptions under 15% of monthly income."
         ),
-        "stability": "Spread large purchases across the month or use sinking funds to smooth daily spending spikes.",
+        "stability": (
+            "Spread large purchases across the month or use sinking funds to smooth daily spending spikes."
+            if stab_avail else "Log at least 7 days of expenses to unlock spending stability scoring."
+        ),
     }
-    sorted_components = sorted(breakdown, key=lambda b: b["score"])
+    sorted_components = sorted(
+        breakdown,
+        key=lambda b: (0 if not b["available"] else 1, b["score"] if b["score"] is not None else 0),
+    )
     tips = [tip_map[c["key"]] for c in sorted_components[:3]]
 
     return {
         "score": total_score,
         "status": status,
         "status_class": status_class,
+        "insufficient_data": insufficient_data,
+        "available_count": len(available_components),
         "breakdown": breakdown,
         "tips": tips,
     }

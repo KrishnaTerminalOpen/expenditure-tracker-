@@ -1648,9 +1648,7 @@ def _build_dashboard_context(conn, user):
 
     # Accounts, Net Worth & Cash Flow Metrics (Module 1)
     acc_rows = conn.execute("SELECT id, name, type, current_balance, icon, color FROM accounts WHERE user_id = ? ORDER BY is_default DESC, current_balance DESC", (uid,)).fetchall()
-    net_worth = sum(float(a['current_balance'] or 0.0) for a in acc_rows)
-    total_assets = sum(float(a['current_balance'] or 0.0) for a in acc_rows if float(a['current_balance'] or 0.0) > 0)
-    total_liabilities = sum(abs(float(a['current_balance'] or 0.0)) for a in acc_rows if float(a['current_balance'] or 0.0) < 0)
+    net_worth, total_assets, total_liabilities = compute_net_worth_summary(acc_rows)
 
     curr_month_str = today.strftime('%Y-%m')
     total_income = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_month_str)).fetchone()[0] or 0.0
@@ -3638,6 +3636,21 @@ def savings_goal_deposit(goal_id):
 # MODULE: ACCOUNTS & TRANSFERS (MODULE 1)
 # ==========================================
 
+def compute_net_worth_summary(accounts):
+    """
+    Net worth = sum of non-credit account balances minus credit card outstanding.
+    Non-credit accounts are not treated as liabilities; only credit_card balances are liabilities.
+    """
+    if not accounts:
+        return 0.0, 0.0, 0.0
+    non_credit = [a for a in accounts if (a['type'] or '').lower() != 'credit_card']
+    credit_cards = [a for a in accounts if (a['type'] or '').lower() == 'credit_card']
+    total_assets = sum(max(0.0, float(a['current_balance'] or 0.0)) for a in non_credit)
+    total_liabilities = sum(abs(float(a['current_balance'] or 0.0)) for a in credit_cards if float(a['current_balance'] or 0.0) != 0)
+    net_worth = sum(float(a['current_balance'] or 0.0) for a in non_credit) - total_liabilities
+    return round(net_worth, 2), round(total_assets, 2), round(total_liabilities, 2)
+
+
 @app.route('/accounts', methods=['GET'])
 @login_required
 def accounts():
@@ -3655,9 +3668,7 @@ def accounts():
         ORDER BY is_default DESC, id ASC
     """, (uid,)).fetchall()
 
-    net_worth = sum(float(a['current_balance'] or 0.0) for a in accounts)
-    total_assets = sum(float(a['current_balance'] or 0.0) for a in accounts if float(a['current_balance'] or 0.0) > 0)
-    total_liabilities = sum(abs(float(a['current_balance'] or 0.0)) for a in accounts if float(a['current_balance'] or 0.0) < 0)
+    net_worth, total_assets, total_liabilities = compute_net_worth_summary(accounts)
 
     # Fetch transfers with account names
     transfers = conn.execute("""

@@ -40,13 +40,23 @@
                 <i class="fa-solid fa-chart-line"></i>
             </div>
         </div>
+        {% if accounts|length == 0 %}
+        <div class="kpi-value" style="font-size: 1.05rem; color: var(--text-muted);">
+            Add an account to see your net worth
+        </div>
+        <div class="kpi-sub" style="color: var(--text-dim);">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>No accounts linked yet</span>
+        </div>
+        {% else %}
         <div class="kpi-value" style="color: {% if net_worth >= 0 %}#34d399{% else %}#f87171{% endif %};">
             ₹ <span class="count-up" data-target="{{ net_worth }}">{{ "{:,.2f}".format(net_worth) }}</span>
         </div>
         <div class="kpi-sub" style="color: {% if net_worth >= 0 %}#6ee7b7{% else %}#fca5a5{% endif %};">
             <i class="fa-solid fa-scale-balanced"></i>
-            <span>Assets minus liabilities across all accounts</span>
+            <span>Account balances minus credit card outstanding</span>
         </div>
+        {% endif %}
     </div>
 
     <!-- Card 2: Total Liquid Assets -->

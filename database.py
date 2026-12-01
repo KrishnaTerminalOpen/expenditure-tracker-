@@ -690,18 +690,25 @@ def init_db(force=False):
         user_rows = cursor.fetchall()
         for u in user_rows:
             uid = u['id']
-            acc = cursor.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+            acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
             if not acc:
                 cursor.execute("""
                     INSERT INTO accounts (user_id, name, type, opening_balance, current_balance, color, icon, is_default)
                     VALUES (?, 'Primary Bank Account', 'bank', 0.0, 0.0, '#3b82f6', 'building-columns', 1)
                 """, (uid,))
                 conn.commit()
-                acc = cursor.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+                acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
 
             if acc:
                 cursor.execute("UPDATE expenses SET account_id = ? WHERE user_id = ? AND account_id IS NULL", (acc['id'], uid))
                 conn.commit()
+                # Ensure auto-seeded Primary Bank Account does not go negative from historical pre-account expenses
+                if acc['name'] == 'Primary Bank Account' and float(acc['opening_balance'] or 0.0) == 0.0:
+                    exp_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = ?", (acc['id'],)).fetchone()[0] or 0.0
+                    inc_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = ?", (acc['id'],)).fetchone()[0] or 0.0
+                    if exp_sum > inc_sum:
+                        cursor.execute("UPDATE accounts SET opening_balance = ? WHERE id = ?", (round(exp_sum - inc_sum, 2), acc['id']))
+                        conn.commit()
                 sync_account_balance(acc['id'], conn)
     except Exception as e:
         print(f"Migration note (default accounts seeding): {e}")
