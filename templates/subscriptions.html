@@ -148,9 +148,16 @@
                     </div>
                 </div>
                 
-                <span style="font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; text-transform: uppercase; letter-spacing: 0.04em; background: {{ 'rgba(16, 185, 129, 0.15)' if sub.status == 'active' else 'rgba(100, 116, 139, 0.15)' }}; color: {{ '#34d399' if sub.status == 'active' else '#94a3b8' }}; border: 1px solid {{ 'rgba(16, 185, 129, 0.3)' if sub.status == 'active' else 'rgba(100, 116, 139, 0.3)' }};">
-                    {{ sub.status }}
-                </span>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    {% if sub.auto_log == 1 %}
+                    <span style="font-size: 0.66rem; font-weight: 700; padding: 2px 7px; border-radius: 10px; background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);" title="Auto-logs expense on due date">
+                        Auto-Log
+                    </span>
+                    {% endif %}
+                    <span style="font-size: 0.7rem; font-weight: 700; padding: 3px 8px; border-radius: 12px; text-transform: uppercase; letter-spacing: 0.04em; background: {{ 'rgba(16, 185, 129, 0.15)' if sub.status == 'active' else 'rgba(100, 116, 139, 0.15)' }}; color: {{ '#34d399' if sub.status == 'active' else '#94a3b8' }}; border: 1px solid {{ 'rgba(16, 185, 129, 0.3)' if sub.status == 'active' else 'rgba(100, 116, 139, 0.3)' }};">
+                        {{ sub.status }}
+                    </span>
+                </div>
             </div>
 
             <!-- Price & Cycle -->
@@ -167,7 +174,7 @@
             <!-- Due Date & Days Remaining Indicator -->
             <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; margin-bottom: 16px;">
                 <span style="color: var(--text-dim);">
-                    <i class="fa-regular fa-calendar-check" style="margin-right: 4px;"></i> Due: <strong>{{ sub.next_due_date }}</strong>
+                    <i class="fa-regular fa-calendar-check" style="margin-right: 4px;"></i> Next due <strong>{{ sub.next_due_date }}</strong>
                 </span>
                 <span style="font-weight: 600; padding: 2px 8px; border-radius: 8px; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;
                     {% if sub.due_status == 'overdue' %}color: #ef4444; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3);
@@ -175,13 +182,13 @@
                     {% elif sub.due_status == 'upcoming' %}color: #fb923c; background: rgba(251, 146, 60, 0.15); border: 1px solid rgba(251, 146, 60, 0.3);
                     {% else %}color: #10b981; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25);{% endif %}">
                     {% if sub.due_status == 'overdue' %}
-                    <i class="fa-solid fa-triangle-exclamation"></i> Overdue by {{ sub.days_until|abs }}d
+                    <i class="fa-solid fa-triangle-exclamation"></i> {{ sub.status_label }}
                     {% elif sub.due_status == 'due_today' %}
-                    <i class="fa-solid fa-bell"></i> Due Today!
+                    <i class="fa-solid fa-bell"></i> Due today
                     {% elif sub.due_status == 'upcoming' %}
-                    <i class="fa-regular fa-clock"></i> Due in {{ sub.days_until }}d
+                    <i class="fa-regular fa-clock"></i> {{ sub.status_label }}
                     {% else %}
-                    In {{ sub.days_until }} days
+                    {{ sub.status_label }}
                     {% endif %}
                 </span>
             </div>
@@ -210,7 +217,7 @@
             </form>
 
             <!-- Edit Button -->
-            <button type="button" class="btn-outline" style="padding: 7px 10px; font-size: 0.76rem;" onclick="openEditSubModal('{{ sub.id }}', '{{ sub.name|escape }}', '{{ sub.amount }}', '{{ sub.category|escape }}', '{{ sub.billing_cycle }}', '{{ sub.next_due_date }}', '{{ sub.payment_method|escape }}', '{{ (sub.notes or '')|escape }}')">
+            <button type="button" class="btn-outline" style="padding: 7px 10px; font-size: 0.76rem;" onclick="openEditSubModal('{{ sub.id }}', '{{ sub.name|escape }}', '{{ sub.amount }}', '{{ sub.category|escape }}', '{{ sub.billing_cycle }}', '{{ sub.next_due_date }}', '{{ sub.payment_method|escape }}', '{{ (sub.notes or '')|escape }}', '{{ sub.auto_log or 0 }}')">
                 <i class="fa-solid fa-pen"></i>
             </button>
 
@@ -297,6 +304,10 @@
                 <label>Notes (Optional)</label>
                 <input type="text" name="notes" class="form-input" placeholder="e.g. Shared with roommates, annual discount">
             </div>
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="add-sub-autolog" name="auto_log" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="add-sub-autolog" style="margin: 0; cursor: pointer; font-size: 0.84rem;">Auto-log expense automatically on due date</label>
+            </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
                 <button type="button" class="btn-outline" onclick="closeModal('addSubscriptionModal')">Cancel</button>
                 <button type="submit" class="btn-primary">Save Subscription</button>
@@ -366,6 +377,10 @@
                 <label>Notes (Optional)</label>
                 <input type="text" id="edit-sub-notes" name="notes" class="form-input">
             </div>
+            <div class="form-group" style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+                <input type="checkbox" id="edit-sub-autolog" name="auto_log" value="1" style="accent-color: var(--accent-orange); width: 16px; height: 16px;">
+                <label for="edit-sub-autolog" style="margin: 0; cursor: pointer; font-size: 0.84rem;">Auto-log expense automatically on due date</label>
+            </div>
             <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px;">
                 <button type="button" class="btn-outline" onclick="closeModal('editSubscriptionModal')">Cancel</button>
                 <button type="submit" class="btn-primary">Update Subscription</button>
@@ -383,7 +398,7 @@
         subDate.value = d.toISOString().slice(0, 10);
     }
 
-    function openEditSubModal(id, name, amount, cat, cycle, due, pm, notes) {
+    function openEditSubModal(id, name, amount, cat, cycle, due, pm, notes, autoLog) {
         document.getElementById('editSubForm').action = "/subscriptions/edit/" + id;
         document.getElementById('edit-sub-name').value = name;
         document.getElementById('edit-sub-amount').value = amount;
@@ -392,6 +407,8 @@
         document.getElementById('edit-sub-due').value = due;
         document.getElementById('edit-sub-pm').value = pm;
         document.getElementById('edit-sub-notes').value = notes;
+        const autoChk = document.getElementById('edit-sub-autolog');
+        if (autoChk) autoChk.checked = (String(autoLog) === '1' || autoLog === true);
         openModal('editSubscriptionModal');
     }
 </script>

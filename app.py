@@ -54,6 +54,12 @@ from security_service import (
     create_user_session,
     log_audit_event,
 )
+from subscription_service import (
+    advance_one_cycle,
+    process_user_subscriptions,
+    compute_next_due_date,
+)
+advance_subscription_due_date = advance_one_cycle
 
 # Load environment variables from .env file
 load_dotenv()
@@ -92,119 +98,6 @@ def fa_icon_filter(icon_name):
         'grid': 'layer-group'
     }
     return mapping.get(icon_name, icon_name or 'circle-dot')
-
-def advance_subscription_due_date(curr_due, billing_cycle: str) -> str:
-    """
-    Rolls the next due date forward by the billing cycle.
-    If overdue (curr_due < today), advances cycle-by-cycle until reaching the next future due date (>= today).
-    Accepts datetime.date or str formatted as 'YYYY-MM-DD'.
-    """
-    today = date.today()
-    if isinstance(curr_due, str):
-        curr_due_str = curr_due.strip().split(' ')[0].split('T')[0]
-        try:
-            curr_due = datetime.strptime(curr_due_str, '%Y-%m-%d').date()
-        except Exception:
-            curr_due = today
-    elif not isinstance(curr_due, date):
-        curr_due = today
-
-    bcycle = (billing_cycle or 'monthly').lower()
-
-    def step_forward(d: date) -> date:
-        if bcycle == 'yearly':
-            try:
-                return d.replace(year=d.year + 1)
-            except ValueError:
-                return d.replace(year=d.year + 1, day=28)
-        elif bcycle == 'weekly':
-            return d + timedelta(days=7)
-        else:  # monthly
-            month = d.month + 1
-            year = d.year
-            if month > 12:
-                month = 1
-                year += 1
-            import calendar
-            day = min(d.day, calendar.monthrange(year, month)[1])
-            return date(year, month, day)
-
-    new_due = step_forward(curr_due)
-    while new_due <= today:
-        new_due = step_forward(new_due)
-    return new_due.strftime('%Y-%m-%d')
-
-def process_user_subscriptions(raw_subs):
-    """
-    Evaluates subscriptions with uniform status logic:
-      - overdue: days_until < 0
-      - due_today: days_until == 0
-      - upcoming: 1 <= days_until <= 7
-      - future: days_until > 7
-    Selects the most urgent active subscription as next_due_sub (overdue first, then due today, then upcoming, then future).
-    """
-    today_dt = date.today()
-    subs = []
-    monthly_cost = 0.0
-    annual_cost = 0.0
-    active_count = 0
-
-    for r in raw_subs:
-        d = dict(r)
-        due_str = str(d.get('next_due_date') or '').strip()
-        if ' ' in due_str:
-            due_str = due_str.split(' ')[0]
-        if 'T' in due_str:
-            due_str = due_str.split('T')[0]
-        try:
-            due_dt = datetime.strptime(due_str, '%Y-%m-%d').date()
-            days_diff = (due_dt - today_dt).days
-        except Exception:
-            due_dt = today_dt + timedelta(days=30)
-            days_diff = 30
-
-        d['next_due_date'] = due_dt.strftime('%Y-%m-%d')
-        d['days_until'] = days_diff
-
-        if days_diff < 0:
-            d['due_status'] = 'overdue'
-            d['due_status_label'] = f"Overdue by {abs(days_diff)}d"
-            d['due_status_class'] = 'overdue'
-        elif days_diff == 0:
-            d['due_status'] = 'due_today'
-            d['due_status_label'] = "Due Today!"
-            d['due_status_class'] = 'due_today'
-        elif 1 <= days_diff <= 7:
-            d['due_status'] = 'upcoming'
-            d['due_status_label'] = f"Due in {days_diff}d"
-            d['due_status_class'] = 'upcoming'
-        else:
-            d['due_status'] = 'future'
-            d['due_status_label'] = f"In {days_diff} days"
-            d['due_status_class'] = 'future'
-
-        if d.get('status', 'active') == 'active':
-            active_count += 1
-            cycle = str(d.get('billing_cycle') or 'monthly').lower()
-            amt = float(d.get('amount') or 0.0)
-            if cycle == 'monthly':
-                m_amt = amt
-            elif cycle == 'yearly':
-                m_amt = amt / 12.0
-            else:
-                m_amt = amt * 4.33
-            monthly_cost += m_amt
-            annual_cost += m_amt * 12.0
-
-        subs.append(d)
-
-    # Pick the most urgent active subscription
-    active_subs = [s for s in subs if s.get('status', 'active') == 'active']
-    # Sorting by days_until: negative numbers (overdue) come first, then 0, then 1..7, then future
-    active_subs.sort(key=lambda x: x['days_until'])
-    next_due_sub = active_subs[0] if active_subs else None
-
-    return subs, monthly_cost, annual_cost, active_count, next_due_sub
 
 @app.template_filter('notif_time')
 def format_notif_time(val):
@@ -1700,7 +1593,12 @@ def dashboard():
     # Subscriptions Summary
     # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
     subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = ? ORDER BY next_due_date ASC, id DESC", (uid,)).fetchall()
-    _, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows)
+    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
+    recent_sub_exps = conn.execute(
+        "SELECT title, notes, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, forty_five_days_ago)
+    ).fetchall()
+    _, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows, user_expenses=recent_sub_exps, today_date=today)
 
     # Savings Goals Summary
     goals_rows = conn.execute("SELECT * FROM savings_goals WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()
@@ -2719,28 +2617,28 @@ def generate_rule_based_insights(uid, conn):
             "stat"
         )
 
-    # 5. Renewals this week
+    # 5. Renewals this week (shared subscription helper)
     today = date.today()
     upcoming_renewals = conn.execute("""
-        SELECT name, amount, next_due_date, billing_cycle
+        SELECT *
         FROM subscriptions
         WHERE user_id = ? AND status = 'active'
         ORDER BY next_due_date ASC
     """, (uid,)).fetchall()
+    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
+    recent_sub_exps = conn.execute(
+        "SELECT title, notes, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, forty_five_days_ago)
+    ).fetchall()
+    eval_subs, _, _, _, _ = process_user_subscriptions(upcoming_renewals, user_expenses=recent_sub_exps, today_date=today)
 
     due_this_week = []
     overdue_subs = []
-    for s in upcoming_renewals:
-        try:
-            due_str = str(s['next_due_date']).split(' ')[0]
-            d_date = datetime.strptime(due_str, '%Y-%m-%d').date()
-            diff_days = (d_date - today).days
-            if diff_days < 0:
-                overdue_subs.append(f"{s['name']} (overdue {abs(diff_days)}d, ₹{s['amount']:,.0f})")
-            elif 0 <= diff_days <= 7:
-                due_this_week.append(f"{s['name']} (due in {diff_days}d, ₹{s['amount']:,.0f})")
-        except Exception:
-            pass
+    for s in eval_subs:
+        if s['due_status'] == 'overdue':
+            overdue_subs.append(f"{s['name']} ({s['status_label']}, ₹{s['amount']:,.0f})")
+        elif s['due_status'] in ('due_today', 'upcoming'):
+            due_this_week.append(f"{s['name']} ({s['status_label']}, ₹{s['amount']:,.0f})")
 
     if overdue_subs or due_this_week:
         items = overdue_subs + due_this_week
@@ -3105,6 +3003,80 @@ def toggle_theme():
 # MODULE 9: RECURRING SUBSCRIPTIONS & BILLS
 # ==========================================
 
+def run_auto_log_subscriptions(conn, uid=None):
+    """
+    Scheduled/automatic job: for active subscriptions with auto_log=1 whose due date <= today,
+    logs the expense automatically, marks last_paid_date, and rolls next_due_date forward by 1 cycle.
+    """
+    today = date.today()
+    today_str = today.strftime('%Y-%m-%d')
+    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    sql = "SELECT * FROM subscriptions WHERE status = 'active' AND auto_log = 1 AND SUBSTR(next_due_date, 1, 10) <= ?"
+    params = [today_str]
+    if uid is not None:
+        sql += " AND user_id = ?"
+        params.append(uid)
+
+    due_rows = conn.execute(sql, params).fetchall()
+    logged_count = 0
+    touched_accounts = set()
+
+    for sub in due_rows:
+        s_uid = sub['user_id']
+        sub_name = str(sub['name'] or 'Subscription')
+        amt = float(sub['amount'] or 0.0)
+        if amt <= 0:
+            continue
+
+        # Skip if already paid in this cycle
+        if sub['last_paid_date'] and str(sub['last_paid_date'])[:10] >= str(sub['next_due_date'])[:10]:
+            new_due = advance_one_cycle(sub['next_due_date'], sub['billing_cycle'], today_date=today)
+            conn.execute("UPDATE subscriptions SET next_due_date = ? WHERE id = ?", (new_due, sub['id']))
+            continue
+
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (s_uid,)).fetchone()
+        acc_id = def_acc['id'] if def_acc else None
+
+        conn.execute(
+            """
+            INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (s_uid, f"{sub_name} (Auto-Logged Subscription)", amt, sub['category'] or 'Bills & Utilities', sub['payment_method'] or 'UPI', now_str, sub['notes'] or 'Scheduled auto-log', acc_id)
+        )
+        new_due = advance_one_cycle(sub['next_due_date'], sub['billing_cycle'], today_date=today)
+        conn.execute(
+            "UPDATE subscriptions SET next_due_date = ?, last_paid_date = ? WHERE id = ?",
+            (new_due, today_str, sub['id'])
+        )
+        if acc_id:
+            touched_accounts.add(acc_id)
+        logged_count += 1
+        invalidate_dashboard_cache(s_uid)
+
+    if due_rows:
+        conn.commit()
+        for aid in touched_accounts:
+            sync_account_balance(aid, conn)
+    return logged_count
+
+
+@app.route('/api/cron/subscriptions', methods=['GET', 'POST'])
+def cron_auto_log_subscriptions():
+    """Scheduled job endpoint (Vercel Cron / external scheduler) to auto-log due subscriptions."""
+    cron_secret = (os.getenv("CRON_SECRET") or "").strip()
+    if cron_secret:
+        auth_hdr = request.headers.get("Authorization", "")
+        if auth_hdr != f"Bearer {cron_secret}":
+            return jsonify({"error": "Unauthorized"}), 401
+    conn = get_db()
+    try:
+        cnt = run_auto_log_subscriptions(conn)
+        return jsonify({"ok": True, "auto_logged": cnt})
+    finally:
+        conn.close()
+
+
 @app.route('/subscriptions')
 @login_required
 def subscriptions():
@@ -3112,13 +3084,21 @@ def subscriptions():
     conn = get_db()
     uid = user['id']
 
+    run_auto_log_subscriptions(conn, uid=uid)
+
     raw_subs = conn.execute("""
         SELECT * FROM subscriptions
         WHERE user_id = ?
         ORDER BY next_due_date ASC, id DESC
     """, (uid,)).fetchall()
 
-    subs, monthly_cost, annual_cost, active_count, next_due_sub = process_user_subscriptions(raw_subs)
+    forty_five_days_ago = (date.today() - timedelta(days=45)).strftime('%Y-%m-%d')
+    recent_exps = conn.execute(
+        "SELECT title, notes, expense_date FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, forty_five_days_ago)
+    ).fetchall()
+
+    subs, monthly_cost, annual_cost, active_count, next_due_sub = process_user_subscriptions(raw_subs, user_expenses=recent_exps)
 
     conn.close()
     return render_template(
@@ -3147,6 +3127,7 @@ def subscription_add():
     next_due_date = request.form.get('next_due_date', date.today().strftime('%Y-%m-%d'))
     payment_method = request.form.get('payment_method', 'UPI')
     notes = request.form.get('notes', '').strip()
+    auto_log = 1 if request.form.get('auto_log') == '1' else 0
 
     if not name or amount <= 0:
         flash("Valid subscription name and positive amount required.", "danger")
@@ -3155,9 +3136,9 @@ def subscription_add():
     conn = get_db()
     try:
         conn.execute("""
-            INSERT INTO subscriptions (user_id, name, amount, category, billing_cycle, next_due_date, payment_method, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (user['id'], name, amount, category, billing_cycle, next_due_date, payment_method, notes))
+            INSERT INTO subscriptions (user_id, name, amount, category, billing_cycle, next_due_date, payment_method, notes, auto_log)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user['id'], name, amount, category, billing_cycle, next_due_date, payment_method, notes, auto_log))
         conn.commit()
         flash(f"Subscription '{name}' added successfully!", "success")
     except Exception as e:
@@ -3182,14 +3163,15 @@ def subscription_edit(sub_id):
     next_due_date = request.form.get('next_due_date', '')
     payment_method = request.form.get('payment_method', 'UPI')
     notes = request.form.get('notes', '').strip()
+    auto_log = 1 if request.form.get('auto_log') == '1' else 0
 
     conn = get_db()
     try:
         conn.execute("""
             UPDATE subscriptions
-            SET name = ?, amount = ?, category = ?, billing_cycle = ?, next_due_date = ?, payment_method = ?, notes = ?
+            SET name = ?, amount = ?, category = ?, billing_cycle = ?, next_due_date = ?, payment_method = ?, notes = ?, auto_log = ?
             WHERE id = ? AND user_id = ?
-        """, (name, amount, category, billing_cycle, next_due_date, payment_method, notes, sub_id, user['id']))
+        """, (name, amount, category, billing_cycle, next_due_date, payment_method, notes, auto_log, sub_id, user['id']))
         conn.commit()
         flash(f"Subscription '{name}' updated.", "success")
     except Exception as e:
@@ -3261,25 +3243,22 @@ def subscription_log_expense(sub_id):
         sub_notes = str(sub['notes'] or 'Auto-logged subscription renewal')
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
+        def_acc = conn.execute("SELECT id FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (user['id'],)).fetchone()
+        acc_id = def_acc['id'] if def_acc else None
+
         conn.execute("""
-            INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (user['id'], f"{sub_name} (Subscription Renewal)", amt, sub_cat, sub_pm, now_str, sub_notes))
+            INSERT INTO expenses (user_id, title, amount, category, payment_method, expense_date, notes, account_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user['id'], f"{sub_name} (Subscription Renewal)", amt, sub_cat, sub_pm, now_str, sub_notes, acc_id))
 
-        try:
-            curr_due_str = str(sub['next_due_date'] or '').strip()
-            if ' ' in curr_due_str:
-                curr_due_str = curr_due_str.split(' ')[0]
-            if 'T' in curr_due_str:
-                curr_due_str = curr_due_str.split('T')[0]
-            curr_due = datetime.strptime(curr_due_str, '%Y-%m-%d').date()
-            bcycle = str(sub['billing_cycle'] or 'monthly').lower()
-            new_due_str = advance_subscription_due_date(curr_due, bcycle)
-        except Exception:
-            new_due_str = (date.today() + timedelta(days=30)).strftime('%Y-%m-%d')
+        bcycle = str(sub['billing_cycle'] or 'monthly').lower()
+        new_due_str = advance_one_cycle(sub['next_due_date'], bcycle)
+        today_str = date.today().strftime('%Y-%m-%d')
 
-        conn.execute("UPDATE subscriptions SET next_due_date = ? WHERE id = ?", (new_due_str, sub['id']))
+        conn.execute("UPDATE subscriptions SET next_due_date = ?, last_paid_date = ? WHERE id = ?", (new_due_str, today_str, sub['id']))
         conn.commit()
+        if acc_id:
+            sync_account_balance(acc_id, conn)
         invalidate_dashboard_cache(user['id'])
         flash(f"Successfully recorded ₹{amt:,.0f} payment for {sub_name} into expenses! Next renewal due: {new_due_str}.", "success")
     except Exception as e:

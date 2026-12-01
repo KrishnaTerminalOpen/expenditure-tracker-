@@ -3,6 +3,12 @@ from datetime import date, timedelta
 import app
 from app import advance_subscription_due_date, process_user_subscriptions
 from financial_analytics import compute_financial_health_score
+from subscription_service import (
+    add_billing_cycle,
+    advance_one_cycle,
+    compute_next_due_date,
+    process_user_subscriptions as service_process_subs,
+)
 
 
 class TestBudgetAndSubscriptions(unittest.TestCase):
@@ -79,6 +85,67 @@ class TestBudgetAndSubscriptions(unittest.TestCase):
 
         r_unauth = client.get("/api/v1/summary")
         self.assertEqual(r_unauth.status_code, 401)
+
+    def test_subscription_month_end_dates(self):
+        # 31st -> Feb 28 -> Mar 31 (preserving anchor day 31)
+        d1 = add_billing_cycle(31, date(2026, 1, 31), "monthly")
+        self.assertEqual(d1, date(2026, 2, 28))
+        d2 = add_billing_cycle(31, d1, "monthly")
+        self.assertEqual(d2, date(2026, 3, 31))
+
+        # compute_next_due_date from Jan 31 with today = Mar 15 -> Mar 31
+        next_d = compute_next_due_date("2026-01-31", "monthly", today_date=date(2026, 3, 15))
+        self.assertEqual(next_d, date(2026, 3, 31))
+
+    def test_subscription_stale_anchor_date_rolls_forward(self):
+        # Netflix stale anchor 2026-02-12 on today 2026-12-01 -> 2026-12-12, NOT overdue 292d
+        raw = [
+            {
+                "id": 10,
+                "name": "Netflix",
+                "amount": 199,
+                "billing_cycle": "monthly",
+                "status": "active",
+                "next_due_date": "2026-02-12",
+            }
+        ]
+        subs, mrc, annual, active_cnt, next_due = service_process_subs(raw, today_date=date(2026, 12, 1))
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["next_due_date"], "2026-12-12")
+        self.assertEqual(subs[0]["due_status"], "future")
+        self.assertEqual(subs[0]["status_label"], "Next due 2026-12-12")
+
+    def test_subscription_paid_vs_unpaid_current_cycle(self):
+        today = date(2026, 12, 1)
+        raw = [
+            {
+                "id": 11,
+                "name": "Spotify",
+                "amount": 119,
+                "billing_cycle": "monthly",
+                "status": "active",
+                "next_due_date": "2026-11-28",
+            }
+        ]
+        # Unpaid: 3 days overdue for current cycle only
+        unpaid_subs, _, _, _, _ = service_process_subs(raw, user_expenses=[], today_date=today)
+        self.assertEqual(unpaid_subs[0]["due_status"], "overdue")
+        self.assertEqual(unpaid_subs[0]["days_until"], -3)
+        self.assertEqual(unpaid_subs[0]["status_label"], "Overdue by 3 days")
+
+        # Paid via matching expense in current cycle -> rolls forward to 2026-12-28
+        expenses = [
+            {"id": 101, "title": "Spotify Monthly", "amount": 119, "expense_date": "2026-11-28"}
+        ]
+        paid_subs, _, _, _, _ = service_process_subs(raw, user_expenses=expenses, today_date=today)
+        self.assertEqual(paid_subs[0]["next_due_date"], "2026-12-28")
+        self.assertEqual(paid_subs[0]["due_status"], "future")
+
+        # Paid via last_paid_date -> rolls forward to 2026-12-28
+        raw_paid = [dict(raw[0], last_paid_date="2026-11-28")]
+        paid_subs_2, _, _, _, _ = service_process_subs(raw_paid, user_expenses=[], today_date=today)
+        self.assertEqual(paid_subs_2[0]["next_due_date"], "2026-12-28")
+        self.assertEqual(paid_subs_2[0]["due_status"], "future")
 
 
 if __name__ == "__main__":

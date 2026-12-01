@@ -573,6 +573,37 @@ def init_db(force=False):
         except Exception as e:
             print(f"Migration note (expenses.client_tx_id): {e}")
 
+    # Subscriptions: add auto_log and last_paid_date + migrate stale next_due_date values
+    cursor.execute("PRAGMA table_info(subscriptions)")
+    sub_cols = [col[1] for col in cursor.fetchall()]
+    if 'auto_log' not in sub_cols:
+        try:
+            cursor.execute("ALTER TABLE subscriptions ADD COLUMN auto_log INTEGER DEFAULT 0")
+            conn.commit()
+        except Exception as e:
+            print(f"Migration note (subscriptions.auto_log): {e}")
+    if 'last_paid_date' not in sub_cols:
+        try:
+            cursor.execute("ALTER TABLE subscriptions ADD COLUMN last_paid_date TEXT")
+            conn.commit()
+        except Exception as e:
+            print(f"Migration note (subscriptions.last_paid_date): {e}")
+
+    # Migrate stale subscription dates (e.g. Netflix 2026-02-12 -> 2026-12-12) without losing history
+    try:
+        from datetime import date as _date
+        from subscription_service import compute_next_due_date, _cycle_days, _parse_date
+        _today = _date.today()
+        sub_rows = cursor.execute("SELECT id, next_due_date, billing_cycle FROM subscriptions").fetchall()
+        for sr in sub_rows:
+            d_obj = _parse_date(sr['next_due_date'])
+            if d_obj and (_today - d_obj).days >= _cycle_days(sr['billing_cycle']):
+                rolled = compute_next_due_date(d_obj, sr['billing_cycle'], today_date=_today).strftime('%Y-%m-%d')
+                cursor.execute("UPDATE subscriptions SET next_due_date = ? WHERE id = ?", (rolled, sr['id']))
+        conn.commit()
+    except Exception as e:
+        print(f"Migration note (subscriptions rollover): {e}")
+
     # Module 7: Receipt Scanning Storage
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS receipts (
