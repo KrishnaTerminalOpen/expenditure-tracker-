@@ -28,6 +28,11 @@ from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 from assistant_service import check_and_record_rate_limit, run_assistant_turn
 from categorizer import SmartCategorizer, get_categorizer_for_user, record_category_correction
+from financial_analytics import (
+    compute_month_end_forecast,
+    detect_spending_anomalies,
+    compute_financial_health_score,
+)
 
 # Load environment variables from .env file
 load_dotenv()
@@ -1219,15 +1224,29 @@ def dashboard():
         health_status_class = "positive"
         health_tip = "Define your custom monthly budget in Budget Management to enable real-time tracking & threshold alerts."
 
-    # Predictive Financial Runway & Velocity
+    # Predictive Financial Runway & Velocity (Day-of-Week Forecast with <30d fallback)
     import calendar
     today = date.today()
-    total_days_in_month = calendar.monthrange(today.year, today.month)[1]
-    day_of_month = today.day
-    days_remaining = max(1, total_days_in_month - day_of_month)
-    daily_velocity = total_expenses / max(1, day_of_month)
-    projected_month_end = total_expenses + (daily_velocity * days_remaining)
-    projected_surplus = (monthly_budget - projected_month_end) if monthly_budget > 0 else 0
+    ninety_days_ago = (today - timedelta(days=90)).strftime('%Y-%m-%d')
+    hist_exp_rows = conn.execute(
+        "SELECT expense_date, amount FROM expenses WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?",
+        (uid, ninety_days_ago)
+    ).fetchall()
+    forecast_res = compute_month_end_forecast(
+        [(r['expense_date'], r['amount']) for r in hist_exp_rows],
+        total_expenses,
+        monthly_budget,
+        today_date=today
+    )
+    days_remaining = forecast_res['days_remaining']
+    daily_velocity = forecast_res['daily_velocity']
+    projected_month_end = forecast_res['projected_month_end']
+    projected_surplus = forecast_res['projected_surplus']
+    forecast_method = forecast_res['method']
+    forecast_low = forecast_res['forecast_low']
+    forecast_high = forecast_res['forecast_high']
+    exceed_warning = forecast_res['exceed_warning']
+    exceed_day = forecast_res['exceed_day']
 
     # Subscriptions Summary
     # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
@@ -1250,6 +1269,31 @@ def dashboard():
     total_income = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = ? AND SUBSTR(income_date, 1, 7) = ?", (uid, curr_month_str)).fetchone()[0] or 0.0
     cash_flow = total_income - total_expenses
     savings_rate = round(((total_income - total_expenses) / total_income) * 100, 1) if total_income > 0 else 0.0
+
+    # Module 4: Financial Health Score (0-100) with 4-factor breakdown & 3 specific tips
+    daily_spend_rows = conn.execute(
+        """
+        SELECT SUBSTR(expense_date, 1, 10) AS d, SUM(amount) AS total
+        FROM expenses
+        WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?
+        GROUP BY d
+        """,
+        (uid, ninety_days_ago)
+    ).fetchall()
+    fhs = compute_financial_health_score(
+        monthly_budget,
+        total_expenses,
+        total_income,
+        mrc_total,
+        [r['total'] for r in daily_spend_rows]
+    )
+    health_score = fhs['score']
+    health_status = fhs['status']
+    health_status_class = fhs['status_class']
+    health_breakdown = fhs['breakdown']
+    health_tips = fhs['tips']
+    if health_tips:
+        health_tip = health_tips[0]
 
     # 6-Month Income vs Expense Trend
     chart_months = []
@@ -1291,10 +1335,17 @@ def dashboard():
         'health_status': health_status,
         'health_status_class': health_status_class,
         'health_tip': health_tip,
+        'health_breakdown': health_breakdown,
+        'health_tips': health_tips,
         'days_remaining': days_remaining,
         'daily_velocity': daily_velocity,
         'projected_month_end': projected_month_end,
         'projected_surplus': projected_surplus,
+        'forecast_method': forecast_method,
+        'forecast_low': forecast_low,
+        'forecast_high': forecast_high,
+        'exceed_warning': exceed_warning,
+        'exceed_day': exceed_day,
         'mrc_total': mrc_total,
         'active_subs_count': active_subs_count,
         'next_due_sub': next_due_sub,
@@ -2110,6 +2161,21 @@ def generate_rule_based_insights(uid, conn):
             "All active subscriptions are paid and up to date with zero renewals due in the next 7 days.",
             "success"
         )
+
+    # 6. Anomaly Detection (Category Spikes, Duplicate Charges, Large New Merchants)
+    ninety_days_ago_str = (today - timedelta(days=90)).strftime('%Y-%m-%d')
+    anomaly_exp_rows = conn.execute(
+        """
+        SELECT title, amount, category, expense_date
+        FROM expenses
+        WHERE user_id = ? AND SUBSTR(expense_date, 1, 10) >= ?
+        ORDER BY expense_date DESC
+        """,
+        (uid, ninety_days_ago_str)
+    ).fetchall()
+    anomalies = detect_spending_anomalies(anomaly_exp_rows, today_date=today)
+    for anom in anomalies:
+        upsert_insight(anom['title'], anom['message'], anom['severity'])
 
     conn.commit()
 
