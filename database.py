@@ -247,6 +247,16 @@ class PgConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
+        # Keep per-request g.db alive until teardown_appcontext (close_db)
+        try:
+            from flask import g, has_app_context
+            if has_app_context() and getattr(g, 'db', None) is self:
+                return
+        except Exception:
+            pass
+        self.force_close()
+
+    def force_close(self):
         try:
             if self._conn and not self._conn.closed:
                 self._conn.close()
@@ -318,6 +328,16 @@ class SqliteCompatConnection:
         self._conn.rollback()
 
     def close(self):
+        # Keep per-request g.db alive until teardown_appcontext (close_db)
+        try:
+            from flask import g, has_app_context
+            if has_app_context() and getattr(g, 'db', None) is self:
+                return
+        except Exception:
+            pass
+        self.force_close()
+
+    def force_close(self):
         try:
             self._conn.close()
         finally:
@@ -336,7 +356,10 @@ def close_db(e=None):
         if has_app_context():
             db = g.pop('db', None)
             if db is not None:
-                db.close()
+                if hasattr(db, 'force_close'):
+                    db.force_close()
+                else:
+                    db.close()
     except Exception:
         pass
 
@@ -412,6 +435,22 @@ def init_db(force=False):
 
     conn = get_db()
     cursor = conn.cursor()
+
+    # Fast-path on Vercel/serverless cold starts: if schema already exists, skip 50+ DDL/migration round-trips
+    if not force and os.environ.get('SPENDWISE_RUN_MIGRATIONS') != '1':
+        try:
+            cursor.execute("SELECT 1 FROM users LIMIT 1")
+            _db_initialized = True
+            if hasattr(conn, 'force_close'):
+                conn.force_close()
+            else:
+                conn.close()
+            return
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
 
     # Users table
     cursor.execute("""

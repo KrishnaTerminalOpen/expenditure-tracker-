@@ -1609,22 +1609,20 @@ def _build_dashboard_context(conn, user):
         health_status_class = "positive"
         health_tip = "Define your custom monthly budget in Budget Management to enable real-time tracking & threshold alerts."
 
+    # Fetch last 90 days of expenses ONCE and reuse for subscriptions, forecast, health score & anomalies
+    ninety_days_ago = (today - timedelta(days=90)).strftime('%Y-%m-%d')
+    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
+    hist_exp_rows = conn.execute(
+        "SELECT title, amount, category, expense_date, notes, account_id, payment_method FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 10) >= %s ORDER BY expense_date DESC",
+        (uid, ninety_days_ago)
+    ).fetchall()
+    recent_sub_exps = [r for r in hist_exp_rows if str(r['expense_date'] or '')[:10] >= forty_five_days_ago]
+
     # Subscriptions Summary (Shared evaluation logic with Subscriptions view)
     subs_rows = conn.execute("SELECT * FROM subscriptions WHERE user_id = %s ORDER BY next_due_date ASC, id DESC", (uid,)).fetchall()
-    forty_five_days_ago = (today - timedelta(days=45)).strftime('%Y-%m-%d')
-    recent_sub_exps = conn.execute(
-        "SELECT title, notes, expense_date FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 10) >= %s",
-        (uid, forty_five_days_ago)
-    ).fetchall()
     eval_subs, mrc_total, _, active_subs_count, next_due_sub = process_user_subscriptions(subs_rows, user_expenses=recent_sub_exps, today_date=today)
 
     # Predictive Financial Runway & Velocity (Day-of-Week / Blended Forecast with upcoming subscriptions)
-    import calendar
-    ninety_days_ago = (today - timedelta(days=90)).strftime('%Y-%m-%d')
-    hist_exp_rows = conn.execute(
-        "SELECT expense_date, amount FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 10) >= %s",
-        (uid, ninety_days_ago)
-    ).fetchall()
     forecast_res = compute_month_end_forecast(
         [(r['expense_date'], r['amount']) for r in hist_exp_rows],
         total_expenses,
@@ -1659,22 +1657,18 @@ def _build_dashboard_context(conn, user):
     cash_flow = total_income - total_expenses
     savings_rate = round(((total_income - total_expenses) / total_income) * 100, 1) if total_income > 0 else 0.0
 
-    # Module 4: Financial Health Score (0-100) with 4-factor breakdown & 3 specific tips
-    daily_spend_rows = conn.execute(
-        """
-        SELECT SUBSTR(expense_date, 1, 10) AS d, SUM(amount) AS total
-        FROM expenses
-        WHERE user_id = %s AND SUBSTR(expense_date, 1, 10) >= %s
-        GROUP BY d
-        """,
-        (uid, ninety_days_ago)
-    ).fetchall()
+    # Module 4: Financial Health Score (0-100) computed from already-fetched 90-day expenses
+    daily_spend_map = {}
+    for hr in hist_exp_rows:
+        d_key = str(hr['expense_date'] or '')[:10]
+        if d_key:
+            daily_spend_map[d_key] = daily_spend_map.get(d_key, 0.0) + float(hr['amount'] or 0.0)
     fhs = compute_financial_health_score(
         monthly_budget,
         total_expenses,
         total_income,
         mrc_total,
-        [r['total'] for r in daily_spend_rows]
+        list(daily_spend_map.values())
     )
     health_score = fhs['score']
     health_status = fhs['status']
@@ -1684,22 +1678,9 @@ def _build_dashboard_context(conn, user):
     if health_tips:
         health_tip = health_tips[0]
 
-    # 6-Month Income vs Expense Trend
     chart_months = []
     chart_income_data = []
     chart_expense_data = []
-    for i in range(5, -1, -1):
-        y = today.year
-        m = today.month - i
-        while m <= 0:
-            m += 12
-            y -= 1
-        m_prefix = f"{y:04d}-{m:02d}"
-        chart_months.append(calendar.month_abbr[m])
-        inc_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE user_id = %s AND SUBSTR(income_date, 1, 7) = %s", (uid, m_prefix)).fetchone()[0] or 0.0
-        exp_m = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 7) = %s", (uid, m_prefix)).fetchone()[0] or 0.0
-        chart_income_data.append(round(inc_m, 2))
-        chart_expense_data.append(round(exp_m, 2))
 
     # Weekly buckets for Dashboard "Spending this month" Daily/Weekly toggle
     weekly_labels = ["Week 1", "Week 2", "Week 3", "Week 4+"]
@@ -1738,11 +1719,7 @@ def _build_dashboard_context(conn, user):
         })
 
     if len(heads_up_items) < 2:
-        anom_rows = conn.execute(
-            "SELECT title, amount, category, expense_date, account_id, payment_method FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 10) >= %s ORDER BY expense_date DESC",
-            (uid, ninety_days_ago)
-        ).fetchall()
-        anomalies = detect_spending_anomalies(anom_rows, today_date=today)
+        anomalies = detect_spending_anomalies(hist_exp_rows, today_date=today)
         if anomalies:
             heads_up_items.append({
                 "icon": "fa-solid fa-bolt",
