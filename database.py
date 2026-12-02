@@ -167,6 +167,19 @@ class LibsqlConnectionWrapper:
         # Do not close underlying client to keep persistent connection pool warm & fast
         pass
 
+def get_database_url() -> str | None:
+    """
+    Reads DATABASE_URL from environment only (never hardcoded) and normalizes
+    legacy 'postgres://' scheme to 'postgresql://' for psycopg2 / Supabase.
+    """
+    db_url = os.environ.get('DATABASE_URL', '').strip()
+    if not db_url:
+        return None
+    if db_url.startswith('postgres://'):
+        db_url = 'postgresql://' + db_url[len('postgres://'):]
+    return db_url
+
+
 def get_db():
     try:
         from flask import g, has_app_context
@@ -175,10 +188,23 @@ def get_db():
     except Exception:
         pass
 
-    turso_url = os.environ.get('TURSO_DATABASE_URL') or os.environ.get('LIBSQL_URL') or DEFAULT_TURSO_URL
-    turso_token = os.environ.get('TURSO_AUTH_TOKEN') or os.environ.get('LIBSQL_AUTH_TOKEN') or DEFAULT_TURSO_TOKEN
+    db_url = get_database_url()
+    if db_url:
+        import psycopg2
+        import psycopg2.extras
+        pg_conn = psycopg2.connect(db_url, cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            from flask import g, has_app_context
+            if has_app_context():
+                g.db = pg_conn
+        except Exception:
+            pass
+        return pg_conn
 
-    if turso_url:
+    turso_url = os.environ.get('TURSO_DATABASE_URL') or os.environ.get('LIBSQL_URL')
+    turso_token = os.environ.get('TURSO_AUTH_TOKEN') or os.environ.get('LIBSQL_AUTH_TOKEN')
+
+    if turso_url and turso_token:
         try:
             raw_conn = get_turso_raw()
             wrapper = LibsqlConnectionWrapper(raw_conn)
