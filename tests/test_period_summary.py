@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from unittest.mock import patch
 
 import app
+from database import SqliteCompatConnection
 from period_summary import (
     DEFAULT_TIMEZONE,
     get_month_bounds,
@@ -15,8 +16,9 @@ from period_summary import (
 
 
 def _make_memory_db():
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
+    raw_conn = sqlite3.connect(":memory:")
+    raw_conn.row_factory = sqlite3.Row
+    conn = SqliteCompatConnection(raw_conn)
     conn.execute(
         """
         CREATE TABLE expenses (

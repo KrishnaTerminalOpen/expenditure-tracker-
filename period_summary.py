@@ -144,7 +144,7 @@ def get_period_summary(
         """
         SELECT id, title, amount, category, payment_method, expense_date, notes, account_id
         FROM expenses
-        WHERE user_id = ?
+        WHERE user_id = %s
         ORDER BY expense_date DESC, id DESC
         """,
         (user_id,),

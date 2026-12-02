@@ -1,6 +1,7 @@
 import sqlite3
 import unittest
 from categorizer import SmartCategorizer, find_inconsistent_categories, apply_category_to_similar
+from database import SqliteCompatConnection
 
 
 SAMPLE_DESCRIPTIONS = [
@@ -63,8 +64,9 @@ class TestSmartCategorizer(unittest.TestCase):
         self.assertEqual(pred_similar["category"], "Bills & Utilities")
 
     def test_inconsistent_category_detection_and_bulk_cleanup(self):
-        conn = sqlite3.connect(":memory:")
-        conn.row_factory = sqlite3.Row
+        raw_conn = sqlite3.connect(":memory:")
+        raw_conn.row_factory = sqlite3.Row
+        conn = SqliteCompatConnection(raw_conn)
         conn.execute("CREATE TABLE expenses (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT, category TEXT, expense_date TEXT)")
         conn.execute("CREATE TABLE category_training_data (id INTEGER PRIMARY KEY, user_id INTEGER, description TEXT, predicted_category TEXT, corrected_category TEXT)")
         conn.execute("INSERT INTO expenses (user_id, title, category, expense_date) VALUES (1, 'Milk', 'Food & Dining', '2026-11-10')")

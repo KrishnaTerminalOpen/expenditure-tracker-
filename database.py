@@ -259,6 +259,76 @@ class PgConnectionWrapper:
                 pass
 
 
+class SqliteCompatCursor:
+    """Translates PostgreSQL-style queries (%s, SERIAL, NOW()) for local SQLite fallback only."""
+    def __init__(self, cur):
+        self._cur = cur
+
+    @staticmethod
+    def _translate_sql(sql: str) -> str:
+        s = sql.replace("%s", "?")
+        s = s.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+        s = s.replace("NOW()", "CURRENT_TIMESTAMP")
+        s = s.replace("ADD COLUMN IF NOT EXISTS ", "ADD COLUMN ")
+        return s
+
+    def execute(self, sql, params=()):
+        self._cur.execute(self._translate_sql(sql), params)
+        return self
+
+    def executemany(self, sql, params=()):
+        self._cur.executemany(self._translate_sql(sql), params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    @property
+    def description(self):
+        return self._cur.description
+
+    def close(self):
+        self._cur.close()
+
+
+class SqliteCompatConnection:
+    """Wraps sqlite3.Connection for local fallback while keeping all app SQL PostgreSQL-native."""
+    def __init__(self, conn):
+        self._conn = conn
+
+    def cursor(self):
+        return SqliteCompatCursor(self._conn.cursor())
+
+    def execute(self, sql, params=()):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        try:
+            self._conn.close()
+        finally:
+            try:
+                from flask import g, has_app_context
+                if has_app_context() and getattr(g, 'db', None) is self:
+                    g.db = None
+            except Exception:
+                pass
+
+
 def close_db(e=None):
     """Always closes the per-request database connection (used by teardown_appcontext / finally)."""
     try:
@@ -322,8 +392,9 @@ def get_db():
             except Exception as e2:
                 print(f"Fallback to local SQLite: {e2}")
 
-    conn = sqlite3.connect(get_db_path(), timeout=15)
-    conn.row_factory = sqlite3.Row
+    raw_sqlite = sqlite3.connect(get_db_path(), timeout=15)
+    raw_sqlite.row_factory = sqlite3.Row
+    conn = SqliteCompatConnection(raw_sqlite)
     try:
         from flask import g, has_app_context
         if has_app_context():
@@ -345,7 +416,7 @@ def init_db(force=False):
     # Users table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         name TEXT NOT NULL,
         email TEXT UNIQUE NOT NULL,
         password_hash TEXT,
@@ -365,52 +436,19 @@ def init_db(force=False):
     except Exception as e:
         print(f"Migration note (monthly_budget): {e}")
 
-    # Automatic migration: Ensure google_id column exists on existing installations
-    cursor.execute("PRAGMA table_info(users)")
-    user_columns = [col[1] for col in cursor.fetchall()]
-    if 'google_id' not in user_columns:
-        try:
-            cursor.execute("ALTER TABLE users ADD COLUMN google_id TEXT")
-            cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id)")
-        except Exception as e:
-            print(f"Migration note (google_id): {e}")
-
-    # Automatic migration: Ensure password_hash is nullable for Google-only users
-    cursor.execute("PRAGMA table_info(users)")
-    pw_col = next((r for r in cursor.fetchall() if r[1] == 'password_hash'), None)
-    if pw_col and pw_col[3] == 1:  # notnull is index 3
-        try:
-            cursor.execute("PRAGMA foreign_keys=OFF")
-            cursor.execute("""
-                CREATE TABLE users_temp (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    email TEXT UNIQUE NOT NULL,
-                    password_hash TEXT,
-                    google_id TEXT UNIQUE,
-                    monthly_budget REAL DEFAULT 0.0,
-                    currency TEXT DEFAULT '₹',
-                    theme TEXT DEFAULT 'dark',
-                    avatar TEXT DEFAULT '',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute("""
-                INSERT INTO users_temp (id, name, email, password_hash, google_id, monthly_budget, currency, theme, avatar, created_at)
-                SELECT id, name, email, password_hash, google_id, monthly_budget, currency, theme, avatar, created_at FROM users
-            """)
-            cursor.execute("DROP TABLE users")
-            cursor.execute("ALTER TABLE users_temp RENAME TO users")
-            cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id)")
-            cursor.execute("PRAGMA foreign_keys=ON")
-            conn.commit()
-        except Exception as e:
-            print(f"Migration note (password_hash nullable): {e}")
+    # Ensure google_id column exists on existing installations
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id TEXT")
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id)")
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print(f"Migration note (google_id): {e}")
 
     # Categories table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS categories (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         icon TEXT NOT NULL,
@@ -423,7 +461,7 @@ def init_db(force=False):
     # Payment Methods table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS payment_methods (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         icon TEXT NOT NULL,
@@ -435,7 +473,7 @@ def init_db(force=False):
     # Expenses table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS expenses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL,
         amount REAL NOT NULL,
@@ -451,7 +489,7 @@ def init_db(force=False):
     # Notifications & Insights table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL,
         message TEXT NOT NULL,
@@ -465,7 +503,7 @@ def init_db(force=False):
     # Subscriptions & Recurring Bills table (Module 9)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS subscriptions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         amount REAL NOT NULL,
@@ -484,7 +522,7 @@ def init_db(force=False):
     # Financial Savings Goals & Targets table (Module 10)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS savings_goals (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL,
         target_amount REAL NOT NULL,
@@ -502,7 +540,7 @@ def init_db(force=False):
     # Savings Goal Contributions Audit table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS savings_contributions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         goal_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
         amount REAL NOT NULL,
@@ -519,7 +557,7 @@ def init_db(force=False):
     # ==========================================
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS accounts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         type TEXT NOT NULL DEFAULT 'bank', -- bank, cash, wallet, credit_card
@@ -536,7 +574,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS income (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         account_id INTEGER NOT NULL,
         source TEXT NOT NULL, -- salary, freelance, gift, other
@@ -553,7 +591,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS transfers (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         from_account_id INTEGER NOT NULL,
         to_account_id INTEGER NOT NULL,
@@ -570,7 +608,7 @@ def init_db(force=False):
     # Module 2: AI Assistant Conversation History & Per-User Rate Limiting
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS ai_chat_messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         role TEXT NOT NULL, -- 'user' or 'assistant'
         content TEXT NOT NULL,
@@ -583,7 +621,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS ai_rate_limits (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         FOREIGN KEY (user_id) REFERENCES users (id)
@@ -593,7 +631,7 @@ def init_db(force=False):
     # Module 3: Smart Categorization User Corrections / Training Data
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS category_training_data (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         description TEXT NOT NULL,
         predicted_category TEXT,
@@ -606,7 +644,7 @@ def init_db(force=False):
     # Module 6: Split Expenses (Splitwise-style Groups, Members, Shares & Settlements)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_groups (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         type TEXT NOT NULL DEFAULT 'trip',
@@ -617,7 +655,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_members (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         group_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         email TEXT,
@@ -629,7 +667,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_expenses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         group_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL,
@@ -646,7 +684,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_shares (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         split_expense_id INTEGER NOT NULL,
         member_id INTEGER NOT NULL,
         share_amount REAL NOT NULL,
@@ -658,7 +696,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_settlements (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         group_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
         from_member_id INTEGER NOT NULL,
@@ -671,45 +709,30 @@ def init_db(force=False):
     )
     """)
 
-    # Ensure account_id and receipt_id exist on expenses table
-    cursor.execute("PRAGMA table_info(expenses)")
-    exp_columns = [col[1] for col in cursor.fetchall()]
-    if 'account_id' not in exp_columns:
+    # Ensure account_id, receipt_id, and client_tx_id exist on expenses table
+    for col_stmt in [
+        "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id INTEGER REFERENCES accounts(id)",
+        "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS receipt_id INTEGER",
+        "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS client_tx_id TEXT",
+    ]:
         try:
-            cursor.execute("ALTER TABLE expenses ADD COLUMN account_id INTEGER REFERENCES accounts(id)")
+            cursor.execute(col_stmt)
             conn.commit()
         except Exception as e:
-            print(f"Migration note (expenses.account_id): {e}")
+            conn.rollback()
+            print(f"Migration note (expenses): {e}")
 
-    if 'receipt_id' not in exp_columns:
+    # Subscriptions: add auto_log and last_paid_date
+    for col_stmt in [
+        "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS auto_log INTEGER DEFAULT 0",
+        "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_paid_date TEXT",
+    ]:
         try:
-            cursor.execute("ALTER TABLE expenses ADD COLUMN receipt_id INTEGER")
+            cursor.execute(col_stmt)
             conn.commit()
         except Exception as e:
-            print(f"Migration note (expenses.receipt_id): {e}")
-
-    if 'client_tx_id' not in exp_columns:
-        try:
-            cursor.execute("ALTER TABLE expenses ADD COLUMN client_tx_id TEXT")
-            conn.commit()
-        except Exception as e:
-            print(f"Migration note (expenses.client_tx_id): {e}")
-
-    # Subscriptions: add auto_log and last_paid_date + migrate stale next_due_date values
-    cursor.execute("PRAGMA table_info(subscriptions)")
-    sub_cols = [col[1] for col in cursor.fetchall()]
-    if 'auto_log' not in sub_cols:
-        try:
-            cursor.execute("ALTER TABLE subscriptions ADD COLUMN auto_log INTEGER DEFAULT 0")
-            conn.commit()
-        except Exception as e:
-            print(f"Migration note (subscriptions.auto_log): {e}")
-    if 'last_paid_date' not in sub_cols:
-        try:
-            cursor.execute("ALTER TABLE subscriptions ADD COLUMN last_paid_date TEXT")
-            conn.commit()
-        except Exception as e:
-            print(f"Migration note (subscriptions.last_paid_date): {e}")
+            conn.rollback()
+            print(f"Migration note (subscriptions): {e}")
 
     # Migrate stale subscription dates (e.g. Netflix 2026-02-12 -> 2026-12-12) without losing history
     try:
@@ -721,7 +744,7 @@ def init_db(force=False):
             d_obj = _parse_date(sr['next_due_date'])
             if d_obj and (_today - d_obj).days >= _cycle_days(sr['billing_cycle']):
                 rolled = compute_next_due_date(d_obj, sr['billing_cycle'], today_date=_today).strftime('%Y-%m-%d')
-                cursor.execute("UPDATE subscriptions SET next_due_date = ? WHERE id = ?", (rolled, sr['id']))
+                cursor.execute("UPDATE subscriptions SET next_due_date = %s WHERE id = %s", (rolled, sr['id']))
         conn.commit()
     except Exception as e:
         print(f"Migration note (subscriptions rollover): {e}")
@@ -729,7 +752,7 @@ def init_db(force=False):
     # Module 7: Receipt Scanning Storage
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS receipts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         filename TEXT NOT NULL,
         mime_type TEXT NOT NULL,
@@ -741,23 +764,21 @@ def init_db(force=False):
     """)
 
     # Module 9: Security Hardening (2FA columns on users, active sessions, login attempts, audit logs)
-    cursor.execute("PRAGMA table_info(users)")
-    user_cols = [col[1] for col in cursor.fetchall()]
     for col_name, col_def in [
         ("two_factor_enabled", "INTEGER DEFAULT 0"),
         ("two_factor_secret", "TEXT"),
         ("two_factor_backup_codes", "TEXT"),
     ]:
-        if col_name not in user_cols:
-            try:
-                cursor.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
-                conn.commit()
-            except Exception as e:
-                print(f"Migration note (users.{col_name}): {e}")
+        try:
+            cursor.execute(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            print(f"Migration note (users.{col_name}): {e}")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS user_sessions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         session_token TEXT UNIQUE NOT NULL,
         user_agent TEXT,
@@ -771,7 +792,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS login_attempts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         identifier TEXT UNIQUE NOT NULL,
         failed_count INTEGER DEFAULT 0,
         locked_until INTEGER DEFAULT 0,
@@ -781,7 +802,7 @@ def init_db(force=False):
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS audit_logs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         action TEXT NOT NULL,
         details TEXT,
@@ -794,7 +815,7 @@ def init_db(force=False):
     # Module 11: Per-User Public API Keys
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS api_keys (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         key_prefix TEXT NOT NULL,
@@ -812,24 +833,24 @@ def init_db(force=False):
         user_rows = cursor.fetchall()
         for u in user_rows:
             uid = u['id']
-            acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+            acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = %s AND is_default = 1 LIMIT 1", (uid,)).fetchone()
             if not acc:
                 cursor.execute("""
                     INSERT INTO accounts (user_id, name, type, opening_balance, current_balance, color, icon, is_default)
-                    VALUES (?, 'Primary Bank Account', 'bank', 0.0, 0.0, '#3b82f6', 'building-columns', 1)
+                    VALUES (%s, 'Primary Bank Account', 'bank', 0.0, 0.0, '#3b82f6', 'building-columns', 1)
                 """, (uid,))
                 conn.commit()
-                acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = ? AND is_default = 1 LIMIT 1", (uid,)).fetchone()
+                acc = cursor.execute("SELECT id, name, opening_balance, current_balance FROM accounts WHERE user_id = %s AND is_default = 1 LIMIT 1", (uid,)).fetchone()
 
             if acc:
-                cursor.execute("UPDATE expenses SET account_id = ? WHERE user_id = ? AND account_id IS NULL", (acc['id'], uid))
+                cursor.execute("UPDATE expenses SET account_id = %s WHERE user_id = %s AND account_id IS NULL", (acc['id'], uid))
                 conn.commit()
                 # Ensure auto-seeded Primary Bank Account does not go negative from historical pre-account expenses
                 if acc['name'] == 'Primary Bank Account' and float(acc['opening_balance'] or 0.0) == 0.0:
-                    exp_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = ?", (acc['id'],)).fetchone()[0] or 0.0
-                    inc_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = ?", (acc['id'],)).fetchone()[0] or 0.0
+                    exp_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = %s", (acc['id'],)).fetchone()[0] or 0.0
+                    inc_sum = cursor.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = %s", (acc['id'],)).fetchone()[0] or 0.0
                     if exp_sum > inc_sum:
-                        cursor.execute("UPDATE accounts SET opening_balance = ? WHERE id = ?", (round(exp_sum - inc_sum, 2), acc['id']))
+                        cursor.execute("UPDATE accounts SET opening_balance = %s WHERE id = %s", (round(exp_sum - inc_sum, 2), acc['id']))
                         conn.commit()
                 sync_account_balance(acc['id'], conn)
     except Exception as e:
@@ -852,17 +873,17 @@ def sync_account_balance(account_id, conn):
     opening_balance + sum(income) - sum(expenses) + sum(transfers_in) - sum(transfers_out)
     """
     try:
-        acc = conn.execute("SELECT id, opening_balance FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        acc = conn.execute("SELECT id, opening_balance FROM accounts WHERE id = %s", (account_id,)).fetchone()
         if not acc:
             return
         op_bal = float(acc['opening_balance'] or 0.0)
-        inc_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = ?", (account_id,)).fetchone()[0] or 0.0
-        exp_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = ?", (account_id,)).fetchone()[0] or 0.0
-        tr_in = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE to_account_id = ?", (account_id,)).fetchone()[0] or 0.0
-        tr_out = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE from_account_id = ?", (account_id,)).fetchone()[0] or 0.0
+        inc_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM income WHERE account_id = %s", (account_id,)).fetchone()[0] or 0.0
+        exp_sum = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE account_id = %s", (account_id,)).fetchone()[0] or 0.0
+        tr_in = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE to_account_id = %s", (account_id,)).fetchone()[0] or 0.0
+        tr_out = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM transfers WHERE from_account_id = %s", (account_id,)).fetchone()[0] or 0.0
 
         curr_bal = op_bal + inc_sum - exp_sum + tr_in - tr_out
-        conn.execute("UPDATE accounts SET current_balance = ? WHERE id = ?", (curr_bal, account_id))
+        conn.execute("UPDATE accounts SET current_balance = %s WHERE id = %s", (curr_bal, account_id))
         conn.commit()
     except Exception as e:
         print(f"Error syncing account balance {account_id}: {e}")
@@ -900,7 +921,7 @@ def migrate_user_avatars(cursor, conn):
             # If empty or using old hardcoded Unsplash photo
             if not curr or 'photo-' in curr or 'unsplash' in curr:
                 new_av = get_avatar_for_user(name, email)
-                cursor.execute("UPDATE users SET avatar = ? WHERE id = ?", (new_av, uid))
+                cursor.execute("UPDATE users SET avatar = %s WHERE id = %s", (new_av, uid))
         conn.commit()
     except Exception as e:
         print(f"Avatar migration error: {e}")

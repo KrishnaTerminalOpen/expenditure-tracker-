@@ -343,7 +343,7 @@ def get_categorizer_for_user(conn, user_id: int) -> SmartCategorizer:
             """
             SELECT description, corrected_category
             FROM category_training_data
-            WHERE user_id = ?
+            WHERE user_id = %s
             ORDER BY id ASC
             LIMIT 500
             """,
@@ -368,7 +368,7 @@ def record_category_correction(conn, user_id: int, description: str, predicted_c
         conn.execute(
             """
             INSERT INTO category_training_data (user_id, description, predicted_category, corrected_category)
-            VALUES (?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s)
             """,
             (user_id, desc, pred, corr),
         )
@@ -386,7 +386,7 @@ def find_inconsistent_categories(conn, user_id: int) -> list[dict]:
         """
         SELECT id, title, category, expense_date
         FROM expenses
-        WHERE user_id = ?
+        WHERE user_id = %s
         ORDER BY expense_date DESC, id DESC
         """,
         (user_id,),
@@ -396,7 +396,7 @@ def find_inconsistent_categories(conn, user_id: int) -> list[dict]:
         """
         SELECT description, corrected_category
         FROM category_training_data
-        WHERE user_id = ?
+        WHERE user_id = %s
         ORDER BY id DESC
         """,
         (user_id,),
@@ -453,8 +453,8 @@ def apply_category_to_similar(conn, user_id: int, title: str, target_category: s
     cur = conn.execute(
         """
         UPDATE expenses
-        SET category = ?
-        WHERE user_id = ? AND LOWER(TRIM(title)) = LOWER(TRIM(?)) AND category != ?
+        SET category = %s
+        WHERE user_id = %s AND LOWER(TRIM(title)) = LOWER(TRIM(%s)) AND category != %s
         """,
         (cat_clean, user_id, t_clean, cat_clean),
     )

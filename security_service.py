@@ -98,7 +98,7 @@ def check_login_lockout(conn, email: str, ip_addr: str) -> tuple[bool, int]:
     key = _attempt_key(email, ip_addr)
     now = int(time.time())
     row = conn.execute(
-        "SELECT failed_count, locked_until FROM login_attempts WHERE identifier = ?",
+        "SELECT failed_count, locked_until FROM login_attempts WHERE identifier = %s",
         (key,),
     ).fetchone()
     if row and row["locked_until"] and int(row["locked_until"]) > now:
@@ -111,7 +111,7 @@ def record_login_failure(conn, email: str, ip_addr: str) -> tuple[int, int]:
     key = _attempt_key(email, ip_addr)
     now = int(time.time())
     row = conn.execute(
-        "SELECT failed_count, locked_until, updated_at FROM login_attempts WHERE identifier = ?",
+        "SELECT failed_count, locked_until, updated_at FROM login_attempts WHERE identifier = %s",
         (key,),
     ).fetchone()
 
@@ -125,7 +125,7 @@ def record_login_failure(conn, email: str, ip_addr: str) -> tuple[int, int]:
     conn.execute(
         """
         INSERT INTO login_attempts (identifier, failed_count, locked_until, updated_at)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         ON CONFLICT(identifier) DO UPDATE SET
             failed_count = excluded.failed_count,
             locked_until = excluded.locked_until,
@@ -139,7 +139,7 @@ def record_login_failure(conn, email: str, ip_addr: str) -> tuple[int, int]:
 
 def clear_login_failures(conn, email: str, ip_addr: str):
     key = _attempt_key(email, ip_addr)
-    conn.execute("DELETE FROM login_attempts WHERE identifier = ?", (key,))
+    conn.execute("DELETE FROM login_attempts WHERE identifier = %s", (key,))
     conn.commit()
 
 
@@ -178,7 +178,7 @@ def create_user_session(conn, user_id: int, user_agent: str, ip_addr: str) -> st
     conn.execute(
         """
         INSERT INTO user_sessions (user_id, session_token, user_agent, ip_addr)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         """,
         (user_id, token, (user_agent or "")[:240], (ip_addr or "")[:64]),
     )
@@ -191,7 +191,7 @@ def log_audit_event(conn, user_id: int, action: str, details: str = "", ip_addr:
         conn.execute(
             """
             INSERT INTO audit_logs (user_id, action, details, ip_addr)
-            VALUES (?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s)
             """,
             (user_id, action[:64], (details or "")[:240], (ip_addr or "")[:64]),
         )

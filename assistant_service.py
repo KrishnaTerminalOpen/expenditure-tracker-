@@ -39,12 +39,12 @@ def check_and_record_rate_limit(conn, user_id):
 
     # Clean up entries older than 24h to keep table small
     try:
-        conn.execute("DELETE FROM ai_rate_limits WHERE created_at < ?", (one_day_ago,))
+        conn.execute("DELETE FROM ai_rate_limits WHERE created_at < %s", (one_day_ago,))
     except Exception:
         pass
 
     min_count = conn.execute(
-        "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = ? AND created_at >= ?",
+        "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = %s AND created_at >= %s",
         (user_id, one_min_ago),
     ).fetchone()[0]
 
@@ -52,7 +52,7 @@ def check_and_record_rate_limit(conn, user_id):
         return False, f"Rate limit reached ({RATE_LIMIT_PER_MINUTE} messages/minute). Please wait a moment and try again."
 
     day_count = conn.execute(
-        "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = ? AND created_at >= ?",
+        "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = %s AND created_at >= %s",
         (user_id, one_day_ago),
     ).fetchone()[0]
 
@@ -60,7 +60,7 @@ def check_and_record_rate_limit(conn, user_id):
         return False, f"Daily AI limit reached ({RATE_LIMIT_PER_DAY} messages/day). Please try again tomorrow."
 
     conn.execute(
-        "INSERT INTO ai_rate_limits (user_id, created_at) VALUES (?, ?)",
+        "INSERT INTO ai_rate_limits (user_id, created_at) VALUES (%s, %s)",
         (user_id, now),
     )
     conn.commit()
@@ -82,14 +82,14 @@ def tool_get_spending_summary(conn, user_id, start_date=None, end_date=None, cat
 
     sql_base = """
         FROM expenses
-        WHERE user_id = ?
-          AND SUBSTR(expense_date, 1, 10) >= ?
-          AND SUBSTR(expense_date, 1, 10) <= ?
+        WHERE user_id = %s
+          AND SUBSTR(expense_date, 1, 10) >= %s
+          AND SUBSTR(expense_date, 1, 10) <= %s
     """
     params = [user_id, s_date, e_date]
 
     if category and isinstance(category, str) and category.strip():
-        sql_base += " AND LOWER(category) = LOWER(?)"
+        sql_base += " AND LOWER(category) = LOWER(%s)"
         params.append(category.strip())
 
     totals = conn.execute(
@@ -152,33 +152,33 @@ def tool_list_expenses(
                a.name AS account_name
         FROM expenses e
         LEFT JOIN accounts a ON e.account_id = a.id
-        WHERE e.user_id = ?
+        WHERE e.user_id = %s
     """
     params = [user_id]
 
     if start_date:
         s_date = _sanitize_date_str(start_date, "")
         if s_date:
-            sql += " AND SUBSTR(e.expense_date, 1, 10) >= ?"
+            sql += " AND SUBSTR(e.expense_date, 1, 10) >= %s"
             params.append(s_date)
 
     if end_date:
         e_date = _sanitize_date_str(end_date, "")
         if e_date:
-            sql += " AND SUBSTR(e.expense_date, 1, 10) <= ?"
+            sql += " AND SUBSTR(e.expense_date, 1, 10) <= %s"
             params.append(e_date)
 
     if category and isinstance(category, str) and category.strip():
-        sql += " AND LOWER(e.category) = LOWER(?)"
+        sql += " AND LOWER(e.category) = LOWER(%s)"
         params.append(category.strip())
 
     if payment_method and isinstance(payment_method, str) and payment_method.strip():
-        sql += " AND LOWER(e.payment_method) = LOWER(?)"
+        sql += " AND LOWER(e.payment_method) = LOWER(%s)"
         params.append(payment_method.strip())
 
     if search and isinstance(search, str) and search.strip():
         wild = f"%{search.strip()}%"
-        sql += " AND (e.title LIKE ? OR e.notes LIKE ?)"
+        sql += " AND (e.title LIKE %s OR e.notes LIKE %s)"
         params.extend([wild, wild])
 
     order_map = {
@@ -188,7 +188,7 @@ def tool_list_expenses(
         "amount_asc": "e.amount ASC, e.expense_date DESC",
     }
     order_clause = order_map.get(sort_by, "e.expense_date DESC, e.id DESC")
-    sql += f" ORDER BY {order_clause} LIMIT ?"
+    sql += f" ORDER BY {order_clause} LIMIT %s"
     params.append(safe_limit)
 
     rows = conn.execute(sql, params).fetchall()
@@ -218,7 +218,7 @@ def tool_get_budget_status(conn, user_id):
     days_remaining = max(0, days_in_month - today.day)
 
     user_row = conn.execute(
-        "SELECT monthly_budget FROM users WHERE id = ?", (user_id,)
+        "SELECT monthly_budget FROM users WHERE id = %s", (user_id,)
     ).fetchone()
     monthly_budget = round(float(user_row["monthly_budget"] or 0.0), 2) if user_row else 0.0
 
@@ -226,7 +226,7 @@ def tool_get_budget_status(conn, user_id):
         """
         SELECT COALESCE(SUM(amount), 0) AS total
         FROM expenses
-        WHERE user_id = ? AND SUBSTR(expense_date, 1, 7) = ?
+        WHERE user_id = %s AND SUBSTR(expense_date, 1, 7) = %s
         """,
         (user_id, curr_month),
     ).fetchone()
@@ -244,8 +244,8 @@ def tool_get_budget_status(conn, user_id):
         LEFT JOIN expenses e
           ON e.user_id = c.user_id
          AND e.category = c.name
-         AND SUBSTR(e.expense_date, 1, 7) = ?
-        WHERE c.user_id = ?
+         AND SUBSTR(e.expense_date, 1, 7) = %s
+        WHERE c.user_id = %s
         GROUP BY c.id, c.name, c.budget_limit
         HAVING c.budget_limit > 0 OR spent > 0
         ORDER BY spent DESC
@@ -311,7 +311,7 @@ def tool_create_expense_draft(
         return {"error": "Amount must be greater than 0."}
 
     # Match category to user's configured categories (case-insensitive)
-    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = ?", (user_id,)).fetchall()
+    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = %s", (user_id,)).fetchall()
     valid_cats = [r["name"] for r in cat_rows] or [
         "Food & Dining", "Shopping", "Transport", "Bills & Utilities",
         "Entertainment", "Education", "Health", "Others"
@@ -324,7 +324,7 @@ def tool_create_expense_draft(
             break
 
     # Match payment method
-    pm_rows = conn.execute("SELECT name FROM payment_methods WHERE user_id = ?", (user_id,)).fetchall()
+    pm_rows = conn.execute("SELECT name FROM payment_methods WHERE user_id = %s", (user_id,)).fetchall()
     valid_pms = [r["name"] for r in pm_rows] or ["UPI", "Cash", "Debit Card", "Credit Card", "Bank Transfer", "Others"]
     matched_pm = "UPI" if "UPI" in valid_pms else valid_pms[0]
     req_pm = str(payment_method or "").strip().lower()
@@ -335,7 +335,7 @@ def tool_create_expense_draft(
 
     # Match account (default to primary account)
     acc_rows = conn.execute(
-        "SELECT id, name, is_default FROM accounts WHERE user_id = ? ORDER BY is_default DESC, id ASC",
+        "SELECT id, name, is_default FROM accounts WHERE user_id = %s ORDER BY is_default DESC, id ASC",
         (user_id,),
     ).fetchall()
     matched_acc = acc_rows[0] if acc_rows else None
@@ -499,7 +499,7 @@ def _extract_date_range(text_lower: str, today: date) -> tuple[str | None, str |
 
 
 def _match_category_from_text(conn, user_id: int, text_lower: str) -> str | None:
-    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = ?", (user_id,)).fetchall()
+    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = %s", (user_id,)).fetchall()
     cat_names = [r["name"] for r in cat_rows] or [
         "Food & Dining", "Shopping", "Transport", "Bills & Utilities",
         "Entertainment", "Education", "Health", "Others"
@@ -662,13 +662,13 @@ def run_assistant_turn(conn, user_id, user_message, history_rows):
     yesterday = today - timedelta(days=1)
 
     # Fetch minimal user metadata (category/account names only)
-    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = ?", (user_id,)).fetchall()
+    cat_rows = conn.execute("SELECT name FROM categories WHERE user_id = %s", (user_id,)).fetchall()
     cat_names = [r["name"] for r in cat_rows] or ["Food & Dining", "Shopping", "Transport", "Bills & Utilities", "Entertainment", "Education", "Health", "Others"]
 
-    pm_rows = conn.execute("SELECT name FROM payment_methods WHERE user_id = ?", (user_id,)).fetchall()
+    pm_rows = conn.execute("SELECT name FROM payment_methods WHERE user_id = %s", (user_id,)).fetchall()
     pm_names = [r["name"] for r in pm_rows] or ["UPI", "Cash", "Debit Card", "Credit Card", "Bank Transfer", "Others"]
 
-    acc_rows = conn.execute("SELECT name FROM accounts WHERE user_id = ?", (user_id,)).fetchall()
+    acc_rows = conn.execute("SELECT name FROM accounts WHERE user_id = %s", (user_id,)).fetchall()
     acc_names = [r["name"] for r in acc_rows] or ["Primary Bank Account"]
 
     system_instruction = (
