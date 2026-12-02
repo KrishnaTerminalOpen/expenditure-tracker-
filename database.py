@@ -169,15 +169,106 @@ class LibsqlConnectionWrapper:
 
 def get_database_url() -> str | None:
     """
-    Reads DATABASE_URL from environment only (never hardcoded) and normalizes
-    legacy 'postgres://' scheme to 'postgresql://' for psycopg2 / Supabase.
+    Reads DATABASE_URL from environment only (never hardcoded), normalizes
+    'postgres://' -> 'postgresql://', and ensures 'sslmode=require' for Supabase.
     """
     db_url = os.environ.get('DATABASE_URL', '').strip()
     if not db_url:
         return None
     if db_url.startswith('postgres://'):
         db_url = 'postgresql://' + db_url[len('postgres://'):]
+    if 'sslmode=' not in db_url:
+        sep = '&' if '?' in db_url else '?'
+        db_url = f"{db_url}{sep}sslmode=require"
     return db_url
+
+
+class PgRow(dict):
+    """Dict-like row (from RealDictCursor) that also supports integer index access row[0]."""
+    def __init__(self, real_dict_row):
+        super().__init__(real_dict_row)
+        self._values = list(real_dict_row.values())
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class PgCursorWrapper:
+    def __init__(self, cur):
+        self._cur = cur
+
+    def execute(self, sql, params=()):
+        self._cur.execute(sql, params)
+        return self
+
+    def executemany(self, sql, params=()):
+        self._cur.executemany(sql, params)
+        return self
+
+    def fetchone(self):
+        r = self._cur.fetchone()
+        return PgRow(r) if r is not None else None
+
+    def fetchall(self):
+        return [PgRow(r) for r in self._cur.fetchall()]
+
+    @property
+    def rowcount(self):
+        return self._cur.rowcount
+
+    @property
+    def description(self):
+        return self._cur.description
+
+    def close(self):
+        self._cur.close()
+
+
+class PgConnectionWrapper:
+    """One psycopg2 connection per request; always closed on teardown/close()."""
+    def __init__(self, conn):
+        self._conn = conn
+
+    def cursor(self):
+        import psycopg2.extras
+        return PgCursorWrapper(self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor))
+
+    def execute(self, sql, params=()):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        try:
+            if self._conn and not self._conn.closed:
+                self._conn.close()
+        finally:
+            try:
+                from flask import g, has_app_context
+                if has_app_context() and getattr(g, 'db', None) is self:
+                    g.db = None
+            except Exception:
+                pass
+
+
+def close_db(e=None):
+    """Always closes the per-request database connection (used by teardown_appcontext / finally)."""
+    try:
+        from flask import g, has_app_context
+        if has_app_context():
+            db = g.pop('db', None)
+            if db is not None:
+                db.close()
+    except Exception:
+        pass
 
 
 def get_db():
@@ -192,7 +283,12 @@ def get_db():
     if db_url:
         import psycopg2
         import psycopg2.extras
-        pg_conn = psycopg2.connect(db_url, cursor_factory=psycopg2.extras.RealDictCursor)
+        raw_pg = psycopg2.connect(
+            db_url,
+            sslmode='require',
+            cursor_factory=psycopg2.extras.RealDictCursor,
+        )
+        pg_conn = PgConnectionWrapper(raw_pg)
         try:
             from flask import g, has_app_context
             if has_app_context():

@@ -25,7 +25,7 @@ from flask import (
     session, flash, jsonify, Response, make_response
 )
 from dotenv import load_dotenv
-from database import get_db, init_db, hash_pw, check_pw, sync_account_balance
+from database import get_db, close_db, init_db, hash_pw, check_pw, sync_account_balance
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 from assistant_service import check_and_record_rate_limit, run_assistant_turn
@@ -81,6 +81,7 @@ advance_subscription_due_date = advance_one_cycle
 load_dotenv()
 
 app = Flask(__name__)
+app.teardown_appcontext(close_db)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "spendwise-super-secret-production-key-2026")
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
