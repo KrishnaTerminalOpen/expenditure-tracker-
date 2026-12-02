@@ -1,6 +1,6 @@
-const CACHE_NAME = 'spendwise-pwa-v1';
+const CACHE_NAME = 'spendwise-pwa-v2';
 const CORE_ASSETS = [
-  '/static/css/index.css',
+  '/static/css/index.css?v=20261202',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png'
