@@ -918,7 +918,7 @@ def reset_password():
     log_audit_event(conn, user['id'], 'PASSWORD_CHANGE', 'Password updated via reset flow', ip_addr)
     conn.commit()
     conn.close()
-    invalidate_user_cache(uid)
+    invalidate_user_cache(user['id'])
 
     # Automatically sign in the user with updated credentials
     session['user_id'] = user['id']
@@ -1000,7 +1000,7 @@ def register():
 
         conn.commit()
         conn.close()
-        invalidate_dashboard_cache(user['id'])
+        invalidate_dashboard_cache(new_user_id)
 
         # Clear any session so the user signs in fresh from the login page
         session.clear()
@@ -1858,7 +1858,7 @@ def set_initial_budget():
 
     conn.commit()
     conn.close()
-    invalidate_user_cache(uid)
+    invalidate_user_cache(user['id'])
 
     flash(f"🎉 Monthly budget of ₹{budget_val:,.0f} has been established! All sections are now unlocked.", "success")
     resp = make_response(redirect(url_for('dashboard')))
