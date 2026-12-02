@@ -1486,8 +1486,11 @@
                 if (_pjaxInflight.has(url)) {
                     return _pjaxInflight.get(url);
                 }
-                const p = fetch(url, { headers: { 'X-PJAX': '1' } })
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 10000);
+                const p = fetch(url, { headers: { 'X-PJAX': '1' }, signal: ctrl.signal })
                     .then(res => {
+                        clearTimeout(timer);
                         if (res.redirected && res.url.includes('/login')) {
                             window.location.href = res.url;
                             return null;
@@ -1501,6 +1504,7 @@
                         return html;
                     })
                     .catch(err => {
+                        clearTimeout(timer);
                         _pjaxInflight.delete(url);
                         throw err;
                     });

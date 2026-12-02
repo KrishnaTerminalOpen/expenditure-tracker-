@@ -1,4 +1,4 @@
-const CACHE_NAME = 'spendwise-pwa-v2';
+const CACHE_NAME = 'spendwise-pwa-v3';
 const CORE_ASSETS = [
   '/static/css/index.css?v=20261202',
   '/static/manifest.json',
@@ -38,6 +38,11 @@ self.addEventListener('fetch', (event) => {
         return res;
       }))
     );
+    return;
+  }
+
+  // Never intercept auth or API endpoints in service worker
+  if (url.pathname.startsWith('/login') || url.pathname.startsWith('/register') || url.pathname.startsWith('/logout') || url.pathname.startsWith('/auth/') || url.pathname.startsWith('/api/')) {
     return;
   }
 

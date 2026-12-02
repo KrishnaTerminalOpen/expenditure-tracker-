@@ -449,6 +449,8 @@ def apply_security_headers(response):
     response.headers.setdefault("X-XSS-Protection", "1; mode=block")
     if request.is_secure or os.getenv("VERCEL") == "1":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.path in ('/login', '/register', '/login/2fa', '/reset-password'):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
 @app.before_request
@@ -457,9 +459,9 @@ def enforce_compulsory_budget():
     if request.path.startswith('/static'):
         return None
 
-    # CSRF protection for state-changing requests (skipped for stateless API v1 key endpoints & test mode)
+    # CSRF protection for authenticated state-changing requests (skipped for auth endpoints, API v1 & test mode)
     if request.method in ('POST', 'PUT', 'DELETE') and not app.config.get('TESTING'):
-        if request.path != '/auth/google' and not request.path.startswith('/api/v1/'):
+        if request.path not in ('/auth/google', '/login', '/register', '/login/2fa', '/reset-password') and not request.path.startswith('/api/v1/'):
             sent_token = (
                 request.headers.get('X-CSRF-Token')
                 or request.form.get('csrf_token')
