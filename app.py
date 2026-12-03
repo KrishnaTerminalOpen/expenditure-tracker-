@@ -703,15 +703,20 @@ def google_auth():
             conn.commit()
             user = cursor.execute("SELECT * FROM users WHERE id = %s", (user['id'],)).fetchone()
 
+        ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
+        sess_token = create_user_session(conn, user['id'], request.headers.get('User-Agent', ''), ip_addr)
+        log_audit_event(conn, user['id'], 'LOGIN_GOOGLE', 'Google Sign-In succeeded', ip_addr)
         conn.close()
 
-        # Start secure user session (same auth system used across the entire app)
+        # Start clean user session (same auth system used across the entire app)
+        session.clear()
         session['user_id'] = user['id']
         session['user_name'] = user['name']
         session['user_email'] = user['email']
         session['google_id'] = user['google_id']
         session['user_avatar'] = user['avatar']
         session['monthly_budget'] = float(user['monthly_budget'] or 0.0)
+        session['session_token'] = sess_token
 
         # All users signing in with Google always land directly on the Dashboard!
         redirect_url = url_for('dashboard')
@@ -5837,7 +5842,13 @@ def api_swagger_docs():
 
 @app.errorhandler(500)
 def handle_500_error(e):
-    # Recover gracefully from stale or orphaned serverless session states
+    import traceback
+    traceback.print_exc()
+    uid = session.get('user_id')
+    if uid:
+        invalidate_dashboard_cache(uid)
+        invalidate_user_cache(uid)
+        return f"<h3>Internal Server Error</h3><p>{type(e).__name__}: {e}</p><p><a href='/dashboard'>Retry Dashboard</a> | <a href='/login'>Back to Login</a></p>", 500
     session.clear()
     flash("Session synchronized. Please sign in to continue.", "info")
     return redirect(url_for('login'))

@@ -196,16 +196,33 @@ class PgRow(dict):
 
 
 class PgCursorWrapper:
-    def __init__(self, cur):
+    def __init__(self, cur, parent_conn=None):
         self._cur = cur
+        self._parent = parent_conn
 
     def execute(self, sql, params=()):
-        self._cur.execute(sql, params)
-        return self
+        try:
+            self._cur.execute(sql, params)
+            return self
+        except Exception:
+            if self._parent is not None:
+                try:
+                    self._parent.rollback()
+                except Exception:
+                    pass
+            raise
 
     def executemany(self, sql, params=()):
-        self._cur.executemany(sql, params)
-        return self
+        try:
+            self._cur.executemany(sql, params)
+            return self
+        except Exception:
+            if self._parent is not None:
+                try:
+                    self._parent.rollback()
+                except Exception:
+                    pass
+            raise
 
     def fetchone(self):
         r = self._cur.fetchone()
@@ -233,7 +250,7 @@ class PgConnectionWrapper:
 
     def cursor(self):
         import psycopg2.extras
-        return PgCursorWrapper(self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor))
+        return PgCursorWrapper(self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor), self)
 
     def execute(self, sql, params=()):
         cur = self.cursor()
