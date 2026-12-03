@@ -453,10 +453,10 @@ def init_db(force=False):
     conn = get_db()
     cursor = conn.cursor()
 
-    # Fast-path on Vercel/serverless cold starts: if schema already exists, skip 50+ DDL/migration round-trips
+    # Fast-path on Vercel/serverless cold starts: if all core & security tables already exist, skip DDL/migration round-trips
     if not force and os.environ.get('SPENDWISE_RUN_MIGRATIONS') != '1':
         try:
-            cursor.execute("SELECT 1 FROM users LIMIT 1")
+            cursor.execute("SELECT 1 FROM users, user_sessions, login_attempts, audit_logs, api_keys LIMIT 1")
             _db_initialized = True
             if hasattr(conn, 'force_close'):
                 conn.force_close()
