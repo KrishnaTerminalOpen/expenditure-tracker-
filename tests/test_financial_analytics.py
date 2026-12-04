@@ -153,6 +153,20 @@ class TestFinancialAnalytics(unittest.TestCase):
         self.assertLess(res_blended["projected_month_end"], 25000.0)
         self.assertEqual(res_blended["status_label"], "On track")
 
+    def test_forecast_early_month_day_4_with_lump_sum_bill(self):
+        today = date(2026, 12, 4)
+        history = [
+            ("2026-12-01", 50.0),
+            ("2026-12-04", 18000.0),
+            ("2026-12-04", 200.0),
+            ("2026-12-04", 139.0),
+        ]
+        res = compute_month_end_forecast(history, current_month_total=18389.0, monthly_budget=25000.0, today_date=today)
+        self.assertFalse(res["insufficient_data"])
+        self.assertIsNotNone(res["projected_month_end"])
+        self.assertLess(res["projected_month_end"], 25000.0)
+        self.assertEqual(res["status_label"], "On track")
+
     def test_forecast_mid_month_with_upcoming_subscription(self):
         today = date(2026, 12, 15)
         history = [("2026-12-01", 1500.0), ("2026-12-08", 1500.0), ("2026-12-15", 1500.0)]

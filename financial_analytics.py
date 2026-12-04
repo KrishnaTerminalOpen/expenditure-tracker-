@@ -88,6 +88,8 @@ def compute_month_end_forecast(
 
     daily_totals = defaultdict(float)
     parsed_dates = []
+    first_of_curr = date(today.year, today.month, 1)
+    curr_month_txns = []
     for item in (expenses_history or []):
         if isinstance(item, dict):
             d_raw = item.get("expense_date")
@@ -102,6 +104,8 @@ def compute_month_end_forecast(
             continue
         daily_totals[d_obj] += amt
         parsed_dates.append(d_obj)
+        if first_of_curr <= d_obj <= today:
+            curr_month_txns.append(amt)
 
     span_days = (today - min(parsed_dates)).days + 1 if parsed_dates else 0
 
@@ -124,7 +128,6 @@ def compute_month_end_forecast(
     raw_daily_avg = current_total / max(1, day_of_month)
 
     # Previous month daily average (from explicit args or history)
-    first_of_curr = date(today.year, today.month, 1)
     prev_end = first_of_curr - timedelta(days=1)
     prev_start = date(prev_end.year, prev_end.month, 1)
     days_in_prev = calendar.monthrange(prev_end.year, prev_end.month)[1]
@@ -135,12 +138,12 @@ def compute_month_end_forecast(
         prev_sum = sum(amt for d, amt in daily_totals.items() if prev_start <= d <= prev_end)
         last_month_daily_avg = (prev_sum / days_in_prev) if prev_sum > 0 else 0.0
 
-    # Check if < 7 days of data exist this month
+    # Only mark insufficient_data on zero data or a single Day-1 entry with no prior history
     curr_month_days_count = sum(1 for d in daily_totals if first_of_curr <= d <= today)
     insufficient_data = False
     if current_total <= 0 and last_month_daily_avg <= 0:
         insufficient_data = True
-    elif day_of_month < 7 and curr_month_days_count < 7 and last_month_daily_avg <= 0:
+    elif day_of_month == 1 and len(curr_month_txns) <= 1 and curr_month_days_count <= 1 and last_month_daily_avg <= 0:
         insufficient_data = True
 
     if insufficient_data:
@@ -202,6 +205,15 @@ def compute_month_end_forecast(
             method = "blended_average"
             w = day_of_month / 7.0
             daily_velocity = (w * raw_daily_avg) + ((1.0 - w) * last_month_daily_avg)
+        elif day_of_month < 7 and len(curr_month_txns) >= 2:
+            # Early month without prior history: exclude one-off lump-sum bills from recurring daily pace
+            method = "early_month_average"
+            med_txn = _median(sorted(curr_month_txns))
+            recurring_sum = sum(a for a in curr_month_txns if not (a >= 0.4 * current_total and a > 3.0 * med_txn))
+            daily_velocity = recurring_sum / max(1, day_of_month)
+        elif day_of_month < 7:
+            method = "early_month_average"
+            daily_velocity = raw_daily_avg * (day_of_month / 7.0)
         else:
             method = "simple_average"
             daily_velocity = raw_daily_avg
