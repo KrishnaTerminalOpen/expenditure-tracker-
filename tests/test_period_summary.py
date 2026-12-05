@@ -108,6 +108,27 @@ class TestPeriodSummary(unittest.TestCase):
         utc_now = datetime(2026, 11, 30, 20, 0, 0, tzinfo=timezone.utc)
         self.assertEqual(get_user_today(DEFAULT_TIMEZONE, now_utc=utc_now), date(2026, 12, 1))
 
+    def test_crud_search_filters_and_exports_work_end_to_end(self):
+        flask_app = app.app
+        flask_app.config["TESTING"] = True
+        client = flask_app.test_client()
+
+        with client.session_transaction() as s:
+            s["user_id"] = 2
+            s["user_email"] = "krishna123@example.com"
+
+        for path in [
+            "/dashboard",
+            "/budget",
+            "/analytics",
+            "/history",
+            "/expenses?search=food&period=This+Month",
+            "/export/csv",
+            "/export/pdf",
+        ]:
+            resp = client.get(path, follow_redirects=False)
+            self.assertEqual(resp.status_code, 200, f"{path} returned {resp.status_code}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

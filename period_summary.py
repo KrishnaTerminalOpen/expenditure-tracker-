@@ -132,14 +132,10 @@ def get_period_summary(
     today_date: date | None = None,
 ) -> dict:
     """
-    Single shared selector for Dashboard, Budget, Analytics, and Insights.
+    Single shared selector for Dashboard, Budget, Analytics, Insights, and History.
     Groups expenses using the user's timezone (`tz_name`, default Asia/Kolkata) so
-    UTC timestamps near midnight are attributed to the exact local calendar day/month.
+    UTC/TIMESTAMPTZ timestamps near midnight are attributed to the exact local calendar day/month.
     """
-    today = today_date or get_user_today(tz_name)
-    start_d = parse_expense_local_date(start_date, tz_name) if start_date else None
-    end_d = parse_expense_local_date(end_date, tz_name) if end_date else None
-
     rows = conn.execute(
         """
         SELECT id, title, amount, category, payment_method, expense_date, notes, account_id
@@ -149,6 +145,20 @@ def get_period_summary(
         """,
         (user_id,),
     ).fetchall()
+    return compute_summary_from_rows(rows, start_date, end_date, tz_name=tz_name, today_date=today_date)
+
+
+def compute_summary_from_rows(
+    rows,
+    start_date: date | str | None,
+    end_date: date | str | None,
+    tz_name: str = DEFAULT_TIMEZONE,
+    today_date: date | None = None,
+) -> dict:
+    """Computes period summary metrics from already-fetched/filtered expense rows."""
+    today = today_date or get_user_today(tz_name)
+    start_d = parse_expense_local_date(start_date, tz_name) if start_date else None
+    end_d = parse_expense_local_date(end_date, tz_name) if end_date else None
 
     total_spent = 0.0
     count = 0
