@@ -7,13 +7,84 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import struct
 import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 MAX_FAILED_LOGINS = 5
 LOCKOUT_SECONDS = 15 * 60  # 15 minutes
+
+
+# ==========================================
+# TOTP SECRET APPLICATION-LEVEL ENCRYPTION
+# ==========================================
+
+def _get_totp_encryption_key() -> bytes:
+    raw = os.environ.get("TOTP_ENCRYPTION_KEY") or os.environ.get("FLASK_SECRET_KEY") or "spendwise_dev_totp_key"
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hashlib.sha256(enc_key + nonce + struct.pack(">I", counter)).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_totp_secret(secret: str) -> str:
+    """Encrypts a TOTP secret using TOTP_ENCRYPTION_KEY (authenticated SHA-256 CTR + HMAC)."""
+    if not secret:
+        return ""
+    if secret.startswith("enc:v1:"):
+        return secret
+    master = _get_totp_encryption_key()
+    enc_key = hashlib.sha256(master + b":enc").digest()
+    mac_key = hashlib.sha256(master + b":mac").digest()
+    nonce = secrets.token_bytes(16)
+    pt = secret.encode("utf-8")
+    stream = _keystream(enc_key, nonce, len(pt))
+    ct = bytes(a ^ b for a, b in zip(pt, stream))
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    return (
+        "enc:v1:"
+        + base64.urlsafe_b64encode(nonce).decode("ascii")
+        + ":"
+        + base64.urlsafe_b64encode(ct).decode("ascii")
+        + ":"
+        + base64.urlsafe_b64encode(tag).decode("ascii")
+    )
+
+
+def decrypt_totp_secret(stored: str | None) -> str:
+    """Decrypts an encrypted TOTP secret; passes through legacy plaintext Base32 secrets."""
+    if not stored:
+        return ""
+    if not stored.startswith("enc:v1:"):
+        return stored
+    parts = stored.split(":", 4)
+    if len(parts) != 5:
+        return ""
+    try:
+        nonce = base64.urlsafe_b64decode(parts[2].encode("ascii"))
+        ct = base64.urlsafe_b64decode(parts[3].encode("ascii"))
+        tag = base64.urlsafe_b64decode(parts[4].encode("ascii"))
+    except Exception:
+        return ""
+    master = _get_totp_encryption_key()
+    enc_key = hashlib.sha256(master + b":enc").digest()
+    mac_key = hashlib.sha256(master + b":mac").digest()
+    expected_tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected_tag):
+        return ""
+    stream = _keystream(enc_key, nonce, len(ct))
+    pt = bytes(a ^ b for a, b in zip(ct, stream))
+    return pt.decode("utf-8")
 
 
 # ==========================================
@@ -68,12 +139,14 @@ def generate_backup_codes(count: int = 8) -> tuple[list[str], list[str]]:
     return plain, hashed
 
 
-def consume_backup_code(hashed_json: str | None, candidate_code: str) -> tuple[bool, str]:
+def consume_backup_code(hashed_json: str | list | None, candidate_code: str) -> tuple[bool, str]:
     """Verifies a backup code and removes it if valid. Returns (valid, updated_json)."""
     if not hashed_json or not candidate_code:
+        if isinstance(hashed_json, list):
+            return False, json.dumps(hashed_json)
         return False, hashed_json or "[]"
     try:
-        hashes = json.loads(hashed_json)
+        hashes = list(hashed_json) if isinstance(hashed_json, list) else json.loads(hashed_json)
     except Exception:
         return False, "[]"
 
@@ -82,7 +155,7 @@ def consume_backup_code(hashed_json: str | None, candidate_code: str) -> tuple[b
         if hmac.compare_digest(h, cand_hash):
             hashes.pop(idx)
             return True, json.dumps(hashes)
-    return False, hashed_json
+    return False, json.dumps(hashes) if isinstance(hashed_json, list) else hashed_json
 
 
 # ==========================================
@@ -198,3 +271,20 @@ def log_audit_event(conn, user_id: int, action: str, details: str = "", ip_addr:
         conn.commit()
     except Exception:
         pass
+
+
+def cleanup_expired_security_records(conn, session_max_age_days: int = 30, attempt_max_age_seconds: int = 86400):
+    """Removes revoked/stale sessions and expired login attempt records."""
+    now = int(time.time())
+    attempt_cutoff = now - max(60, int(attempt_max_age_seconds))
+    sess_cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(session_max_age_days)))).strftime("%Y-%m-%d %H:%M:%S")
+
+    conn.execute(
+        "DELETE FROM login_attempts WHERE updated_at < %s AND locked_until <= %s",
+        (attempt_cutoff, now),
+    )
+    conn.execute(
+        "DELETE FROM user_sessions WHERE is_revoked = TRUE OR last_seen < %s",
+        (sess_cutoff,),
+    )
+    conn.commit()

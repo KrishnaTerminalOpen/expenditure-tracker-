@@ -11,6 +11,7 @@ import calendar
 from datetime import datetime, date, timedelta
 import requests
 from categorizer import SmartCategorizer
+from period_summary import DEFAULT_TIMEZONE, get_user_today, parse_expense_local_date
 
 RATE_LIMIT_PER_MINUTE = 15
 RATE_LIMIT_PER_DAY = 100
@@ -28,11 +29,45 @@ def _sanitize_date_str(val, default_str):
         return default_str
 
 
+def _is_pg_conn(conn) -> bool:
+    return hasattr(conn, "_pg_conn") or type(conn).__name__ == "PgConnectionWrapper"
+
+
 def check_and_record_rate_limit(conn, user_id):
     """
     Enforces per-user sliding-window rate limits in the database.
     Returns (allowed: bool, error_message: str | None).
     """
+    is_pg = _is_pg_conn(conn)
+    if is_pg:
+        try:
+            conn.execute("DELETE FROM ai_rate_limits WHERE created_at < NOW() - INTERVAL '24 hours'")
+        except Exception:
+            pass
+
+        min_count = conn.execute(
+            "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = %s AND created_at >= NOW() - INTERVAL '1 minute'",
+            (user_id,),
+        ).fetchone()[0]
+
+        if min_count >= RATE_LIMIT_PER_MINUTE:
+            return False, f"Rate limit reached ({RATE_LIMIT_PER_MINUTE} messages/minute). Please wait a moment and try again."
+
+        day_count = conn.execute(
+            "SELECT COUNT(*) FROM ai_rate_limits WHERE user_id = %s AND created_at >= NOW() - INTERVAL '24 hours'",
+            (user_id,),
+        ).fetchone()[0]
+
+        if day_count >= RATE_LIMIT_PER_DAY:
+            return False, f"Daily AI limit reached ({RATE_LIMIT_PER_DAY} messages/day). Please try again tomorrow."
+
+        conn.execute(
+            "INSERT INTO ai_rate_limits (user_id) VALUES (%s)",
+            (user_id,),
+        )
+        conn.commit()
+        return True, None
+
     now = int(time.time())
     one_min_ago = now - 60
     one_day_ago = now - 86400
@@ -73,43 +108,46 @@ def check_and_record_rate_limit(conn, user_id):
 
 def tool_get_spending_summary(conn, user_id, start_date=None, end_date=None, category=None):
     """Aggregates total spending, count, and category breakdown for a date range."""
-    today = date.today()
+    today = get_user_today(DEFAULT_TIMEZONE)
     default_start = today.replace(day=1).strftime("%Y-%m-%d")
     default_end = today.strftime("%Y-%m-%d")
 
     s_date = _sanitize_date_str(start_date, default_start)
     e_date = _sanitize_date_str(end_date, default_end)
+    s_dt = datetime.strptime(s_date, "%Y-%m-%d").date()
+    e_dt = datetime.strptime(e_date, "%Y-%m-%d").date()
 
-    sql_base = """
-        FROM expenses
-        WHERE user_id = %s
-          AND SUBSTR(expense_date, 1, 10) >= %s
-          AND SUBSTR(expense_date, 1, 10) <= %s
-    """
-    params = [user_id, s_date, e_date]
-
+    sql = "SELECT amount, category, expense_date FROM expenses WHERE user_id = %s"
+    params = [user_id]
     if category and isinstance(category, str) and category.strip():
-        sql_base += " AND LOWER(category) = LOWER(%s)"
+        sql += " AND LOWER(category) = LOWER(%s)"
         params.append(category.strip())
 
-    totals = conn.execute(
-        f"SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt {sql_base}",
-        params,
-    ).fetchone()
+    rows = conn.execute(sql, params).fetchall()
+    total_amt = 0.0
+    cnt = 0
+    cat_agg = {}
+    for r in rows:
+        d = parse_expense_local_date(r["expense_date"], DEFAULT_TIMEZONE)
+        if not d or d < s_dt or d > e_dt:
+            continue
+        amt = float(r["amount"] or 0.0)
+        cat = r["category"] or "Other"
+        total_amt += amt
+        cnt += 1
+        bucket = cat_agg.setdefault(cat, {"total": 0.0, "count": 0})
+        bucket["total"] += amt
+        bucket["count"] += 1
 
-    by_cat_rows = conn.execute(
-        f"""
-        SELECT category, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
-        {sql_base}
-        GROUP BY category
-        ORDER BY total DESC
-        LIMIT 8
-        """,
-        params,
-    ).fetchall()
-
-    total_amt = round(float(totals["total"] or 0.0), 2)
-    cnt = int(totals["cnt"] or 0)
+    total_amt = round(total_amt, 2)
+    by_category = sorted(
+        [
+            {"category": k, "total": round(v["total"], 2), "count": v["count"]}
+            for k, v in cat_agg.items()
+        ],
+        key=lambda x: x["total"],
+        reverse=True,
+    )[:8]
 
     return {
         "start_date": s_date,
@@ -118,14 +156,7 @@ def tool_get_spending_summary(conn, user_id, start_date=None, end_date=None, cat
         "total_spent": total_amt,
         "transaction_count": cnt,
         "average_transaction": round(total_amt / cnt, 2) if cnt > 0 else 0.0,
-        "by_category": [
-            {
-                "category": r["category"],
-                "total": round(float(r["total"] or 0.0), 2),
-                "count": int(r["cnt"] or 0),
-            }
-            for r in by_cat_rows
-        ],
+        "by_category": by_category,
     }
 
 
@@ -148,25 +179,24 @@ def tool_list_expenses(
 
     sql = """
         SELECT e.id, e.title, e.amount, e.category, e.payment_method,
-               SUBSTR(e.expense_date, 1, 10) AS expense_date,
-               a.name AS account_name
+               e.expense_date, a.name AS account_name
         FROM expenses e
         LEFT JOIN accounts a ON e.account_id = a.id
         WHERE e.user_id = %s
     """
     params = [user_id]
 
+    s_dt = None
     if start_date:
         s_date = _sanitize_date_str(start_date, "")
         if s_date:
-            sql += " AND SUBSTR(e.expense_date, 1, 10) >= %s"
-            params.append(s_date)
+            s_dt = datetime.strptime(s_date, "%Y-%m-%d").date()
 
+    e_dt = None
     if end_date:
         e_date = _sanitize_date_str(end_date, "")
         if e_date:
-            sql += " AND SUBSTR(e.expense_date, 1, 10) <= %s"
-            params.append(e_date)
+            e_dt = datetime.strptime(e_date, "%Y-%m-%d").date()
 
     if category and isinstance(category, str) and category.strip():
         sql += " AND LOWER(e.category) = LOWER(%s)"
@@ -178,7 +208,7 @@ def tool_list_expenses(
 
     if search and isinstance(search, str) and search.strip():
         wild = f"%{search.strip()}%"
-        sql += " AND (e.title LIKE %s OR e.notes LIKE %s)"
+        sql += " AND (e.title ILIKE %s OR e.notes ILIKE %s)"
         params.extend([wild, wild])
 
     order_map = {
@@ -188,31 +218,39 @@ def tool_list_expenses(
         "amount_asc": "e.amount ASC, e.expense_date DESC",
     }
     order_clause = order_map.get(sort_by, "e.expense_date DESC, e.id DESC")
-    sql += f" ORDER BY {order_clause} LIMIT %s"
-    params.append(safe_limit)
+    sql += f" ORDER BY {order_clause}"
 
     rows = conn.execute(sql, params).fetchall()
+    filtered = []
+    for r in rows:
+        d = parse_expense_local_date(r["expense_date"], DEFAULT_TIMEZONE)
+        if s_dt and (not d or d < s_dt):
+            continue
+        if e_dt and (not d or d > e_dt):
+            continue
+        filtered.append({
+            "id": r["id"],
+            "title": r["title"],
+            "amount": round(float(r["amount"] or 0.0), 2),
+            "category": r["category"],
+            "payment_method": r["payment_method"],
+            "date": d.strftime("%Y-%m-%d") if d else str(r["expense_date"] or "")[:10],
+            "account": r["account_name"] or "Primary Bank Account",
+        })
+        if len(filtered) >= safe_limit:
+            break
+
     return {
-        "count": len(rows),
-        "expenses": [
-            {
-                "id": r["id"],
-                "title": r["title"],
-                "amount": round(float(r["amount"] or 0.0), 2),
-                "category": r["category"],
-                "payment_method": r["payment_method"],
-                "date": r["expense_date"],
-                "account": r["account_name"] or "Primary Bank Account",
-            }
-            for r in rows
-        ],
+        "count": len(filtered),
+        "expenses": filtered,
     }
 
 
 def tool_get_budget_status(conn, user_id):
     """Returns overall monthly budget status, pace projection, and per-category limits."""
-    today = date.today()
+    today = get_user_today(DEFAULT_TIMEZONE)
     curr_month = today.strftime("%Y-%m")
+    month_start = today.replace(day=1)
     days_in_month = calendar.monthrange(today.year, today.month)[1]
     days_elapsed = max(1, today.day)
     days_remaining = max(0, days_in_month - today.day)
@@ -222,47 +260,44 @@ def tool_get_budget_status(conn, user_id):
     ).fetchone()
     monthly_budget = round(float(user_row["monthly_budget"] or 0.0), 2) if user_row else 0.0
 
-    spent_row = conn.execute(
-        """
-        SELECT COALESCE(SUM(amount), 0) AS total
-        FROM expenses
-        WHERE user_id = %s AND SUBSTR(expense_date, 1, 7) = %s
-        """,
-        (user_id, curr_month),
-    ).fetchone()
-    total_spent = round(float(spent_row["total"] or 0.0), 2)
+    exp_rows = conn.execute(
+        "SELECT category, amount, expense_date FROM expenses WHERE user_id = %s",
+        (user_id,),
+    ).fetchall()
+    total_spent = 0.0
+    spent_by_cat = {}
+    for er in exp_rows:
+        d = parse_expense_local_date(er["expense_date"], DEFAULT_TIMEZONE)
+        if not d or d < month_start or d > today:
+            continue
+        amt = float(er["amount"] or 0.0)
+        total_spent += amt
+        c_name = er["category"] or "Other"
+        spent_by_cat[c_name] = spent_by_cat.get(c_name, 0.0) + amt
 
+    total_spent = round(total_spent, 2)
     daily_velocity = total_spent / days_elapsed
     projected_month_end = round(daily_velocity * days_in_month, 2)
     remaining_budget = round(monthly_budget - total_spent, 2) if monthly_budget > 0 else 0.0
     percent_used = round((total_spent / monthly_budget) * 100, 1) if monthly_budget > 0 else 0.0
 
     cat_rows = conn.execute(
-        """
-        SELECT c.name, c.budget_limit, COALESCE(SUM(e.amount), 0) AS spent
-        FROM categories c
-        LEFT JOIN expenses e
-          ON e.user_id = c.user_id
-         AND e.category = c.name
-         AND SUBSTR(e.expense_date, 1, 7) = %s
-        WHERE c.user_id = %s
-        GROUP BY c.id, c.name, c.budget_limit
-        HAVING c.budget_limit > 0 OR spent > 0
-        ORDER BY spent DESC
-        """,
-        (curr_month, user_id),
+        "SELECT name, budget_limit FROM categories WHERE user_id = %s",
+        (user_id,),
     ).fetchall()
 
     categories_status = []
     for r in cat_rows:
         limit_val = round(float(r["budget_limit"] or 0.0), 2)
-        spent_val = round(float(r["spent"] or 0.0), 2)
-        categories_status.append({
-            "category": r["name"],
-            "spent": spent_val,
-            "budget_limit": limit_val,
-            "percent_used": round((spent_val / limit_val) * 100, 1) if limit_val > 0 else None,
-        })
+        spent_val = round(float(spent_by_cat.get(r["name"], 0.0)), 2)
+        if limit_val > 0 or spent_val > 0:
+            categories_status.append({
+                "category": r["name"],
+                "spent": spent_val,
+                "budget_limit": limit_val,
+                "percent_used": round((spent_val / limit_val) * 100, 1) if limit_val > 0 else None,
+            })
+    categories_status.sort(key=lambda x: x["spent"], reverse=True)
 
     on_track = True
     if monthly_budget > 0 and projected_month_end > monthly_budget:
