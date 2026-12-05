@@ -44,12 +44,14 @@ def compute_shares(total_amount: float, split_type: str, member_ids: list[int], 
             else:
                 amt = round((total * pct) / 100.0, 2)
                 running_amt += amt
+            if amt < 0:
+                raise ValueError("Computed share amount cannot be negative.")
             result[mid] = (amt, pct)
         return result
 
     if split_type == "custom":
-        amt_sum = sum(float(raw_values.get(mid, 0.0)) for mid in member_ids)
-        if abs(amt_sum - total) > 0.5:
+        amt_sum = round(sum(float(raw_values.get(mid, 0.0)) for mid in member_ids), 2)
+        if abs(amt_sum - total) > 0.01:
             raise ValueError(f"Custom amounts must add up to ₹{total:,.2f} (currently ₹{amt_sum:,.2f}).")
         for mid in member_ids:
             amt = round(float(raw_values.get(mid, 0.0)), 2)
