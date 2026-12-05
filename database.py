@@ -244,13 +244,14 @@ class PgCursorWrapper:
 
 
 class PgConnectionWrapper:
-    """One psycopg2 connection per request; always closed on teardown/close()."""
-    def __init__(self, conn):
+    """One psycopg (v3) pooled connection per request; returned to pool on teardown/close()."""
+    def __init__(self, conn, pool=None):
         self._conn = conn
+        self._pool = pool
 
     def cursor(self):
-        import psycopg2.extras
-        return PgCursorWrapper(self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor), self)
+        from psycopg.rows import dict_row
+        return PgCursorWrapper(self._conn.cursor(row_factory=dict_row), self)
 
     def execute(self, sql, params=()):
         cur = self.cursor()
@@ -276,7 +277,10 @@ class PgConnectionWrapper:
     def force_close(self):
         try:
             if self._conn and not self._conn.closed:
-                self._conn.close()
+                if self._pool is not None:
+                    self._pool.putconn(self._conn)
+                else:
+                    self._conn.close()
         finally:
             try:
                 from flask import g, has_app_context
@@ -284,6 +288,46 @@ class PgConnectionWrapper:
                     g.db = None
             except Exception:
                 pass
+
+
+_pg_pool = None
+
+
+def _get_pg_pool(db_url: str):
+    global _pg_pool
+    if _pg_pool is not None:
+        return _pg_pool
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+    # Disable prepared statements (prepare_threshold=None) as required by Supabase transaction pooler
+    _pg_pool = ConnectionPool(
+        conninfo=db_url,
+        min_size=1,
+        max_size=5,
+        kwargs={"prepare_threshold": None, "row_factory": dict_row},
+        open=True,
+    )
+    return _pg_pool
+
+
+def transaction(conn=None):
+    """Context manager for multi-step atomic database writes."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _tx():
+        c = conn or get_db()
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            raise
+
+    return _tx()
 
 
 class SqliteCompatCursor:
@@ -297,6 +341,7 @@ class SqliteCompatCursor:
         s = s.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
         s = s.replace("NOW()", "CURRENT_TIMESTAMP")
         s = s.replace("ADD COLUMN IF NOT EXISTS ", "ADD COLUMN ")
+        s = s.replace(" ILIKE ", " LIKE ")
         return s
 
     def execute(self, sql, params=()):
@@ -391,14 +436,9 @@ def get_db():
 
     db_url = get_database_url()
     if db_url:
-        import psycopg2
-        import psycopg2.extras
-        raw_pg = psycopg2.connect(
-            db_url,
-            sslmode='require',
-            cursor_factory=psycopg2.extras.RealDictCursor,
-        )
-        pg_conn = PgConnectionWrapper(raw_pg)
+        pool = _get_pg_pool(db_url)
+        raw_pg = pool.getconn()
+        pg_conn = PgConnectionWrapper(raw_pg, pool=pool)
         try:
             from flask import g, has_app_context
             if has_app_context():
@@ -712,12 +752,13 @@ def init_db(force=False):
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_members (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL DEFAULT 0,
         group_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         email TEXT,
         upi_id TEXT,
         is_self INTEGER DEFAULT 0,
-        FOREIGN KEY (group_id) REFERENCES split_groups (id)
+        FOREIGN KEY (group_id) REFERENCES split_groups (id) ON DELETE CASCADE
     )
     """)
 
@@ -727,26 +768,28 @@ def init_db(force=False):
         group_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
         title TEXT NOT NULL,
-        amount REAL NOT NULL,
+        amount REAL NOT NULL CHECK (amount > 0),
         paid_by_member_id INTEGER NOT NULL,
         split_type TEXT NOT NULL DEFAULT 'equal',
         expense_date TEXT NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (group_id) REFERENCES split_groups (id),
-        FOREIGN KEY (user_id) REFERENCES users (id),
-        FOREIGN KEY (paid_by_member_id) REFERENCES split_members (id)
+        FOREIGN KEY (group_id) REFERENCES split_groups (id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+        FOREIGN KEY (paid_by_member_id) REFERENCES split_members (id) ON DELETE CASCADE
     )
     """)
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS split_shares (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL DEFAULT 0,
         split_expense_id INTEGER NOT NULL,
         member_id INTEGER NOT NULL,
-        share_amount REAL NOT NULL,
+        share_amount REAL NOT NULL CHECK (share_amount >= 0),
         share_pct REAL,
-        FOREIGN KEY (split_expense_id) REFERENCES split_expenses (id),
-        FOREIGN KEY (member_id) REFERENCES split_members (id)
+        FOREIGN KEY (split_expense_id) REFERENCES split_expenses (id) ON DELETE CASCADE,
+        FOREIGN KEY (member_id) REFERENCES split_members (id) ON DELETE CASCADE,
+        UNIQUE (split_expense_id, member_id)
     )
     """)
 
@@ -757,11 +800,14 @@ def init_db(force=False):
         user_id INTEGER NOT NULL,
         from_member_id INTEGER NOT NULL,
         to_member_id INTEGER NOT NULL,
-        amount REAL NOT NULL,
+        amount REAL NOT NULL CHECK (amount > 0),
         settled_date TEXT NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (group_id) REFERENCES split_groups (id),
-        FOREIGN KEY (user_id) REFERENCES users (id)
+        FOREIGN KEY (group_id) REFERENCES split_groups (id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+        FOREIGN KEY (from_member_id) REFERENCES split_members (id) ON DELETE CASCADE,
+        FOREIGN KEY (to_member_id) REFERENCES split_members (id) ON DELETE CASCADE,
+        CHECK (from_member_id <> to_member_id)
     )
     """)
 
@@ -770,6 +816,8 @@ def init_db(force=False):
         "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS account_id INTEGER REFERENCES accounts(id)",
         "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS receipt_id INTEGER",
         "ALTER TABLE expenses ADD COLUMN IF NOT EXISTS client_tx_id TEXT",
+        "ALTER TABLE split_members ADD COLUMN IF NOT EXISTS user_id INTEGER",
+        "ALTER TABLE split_shares ADD COLUMN IF NOT EXISTS user_id INTEGER",
     ]:
         try:
             cursor.execute(col_stmt)
@@ -782,6 +830,7 @@ def init_db(force=False):
     for col_stmt in [
         "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS auto_log INTEGER DEFAULT 0",
         "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS last_paid_date TEXT",
+        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS dedupe_key TEXT",
     ]:
         try:
             cursor.execute(col_stmt)
@@ -789,6 +838,15 @@ def init_db(force=False):
         except Exception as e:
             conn.rollback()
             print(f"Migration note (subscriptions): {e}")
+
+    try:
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_user_dedupe ON notifications (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL"
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print(f"Migration note (notifications.dedupe_key index): {e}")
 
     # Migrate stale subscription dates (e.g. Netflix 2026-02-12 -> 2026-12-12) without losing history
     try:
@@ -824,6 +882,9 @@ def init_db(force=False):
         ("two_factor_enabled", "INTEGER DEFAULT 0"),
         ("two_factor_secret", "TEXT"),
         ("two_factor_backup_codes", "TEXT"),
+        ("totp_enabled", "INTEGER DEFAULT 0"),
+        ("totp_secret", "TEXT"),
+        ("totp_backup_codes", "TEXT"),
     ]:
         try:
             cursor.execute(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col_name} {col_def}")
@@ -943,6 +1004,79 @@ def sync_account_balance(account_id, conn):
         conn.commit()
     except Exception as e:
         print(f"Error syncing account balance {account_id}: {e}")
+
+
+def execute_transfer(conn, user_id: int, from_account_id: int, to_account_id: int, amount: float, transfer_date: str, notes: str = "") -> int:
+    """
+    Executes an atomic account-to-account transfer inside ONE database transaction:
+    validates amount > 0 and distinct accounts, inserts transfer, debits source, credits destination.
+    Rolls back all changes on any error.
+    """
+    amt = round(float(amount), 2)
+    if amt <= 0:
+        raise ValueError("Transfer amount must be greater than zero.")
+    if from_account_id == to_account_id:
+        raise ValueError("Source and destination accounts must be different.")
+
+    with transaction(conn):
+        from_acc = conn.execute(
+            "SELECT id, name FROM accounts WHERE id = %s AND user_id = %s",
+            (from_account_id, user_id),
+        ).fetchone()
+        to_acc = conn.execute(
+            "SELECT id, name FROM accounts WHERE id = %s AND user_id = %s",
+            (to_account_id, user_id),
+        ).fetchone()
+        if not from_acc or not to_acc:
+            raise ValueError("Invalid account selected for transfer.")
+
+        cur = conn.execute(
+            """
+            INSERT INTO transfers (user_id, from_account_id, to_account_id, amount, transfer_date, notes)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (user_id, from_account_id, to_account_id, amt, transfer_date, notes),
+        )
+        transfer_id = cur.fetchone()["id"]
+
+        conn.execute(
+            "UPDATE accounts SET current_balance = current_balance - %s WHERE id = %s AND user_id = %s",
+            (amt, from_account_id, user_id),
+        )
+        conn.execute(
+            "UPDATE accounts SET current_balance = current_balance + %s WHERE id = %s AND user_id = %s",
+            (amt, to_account_id, user_id),
+        )
+    return transfer_id
+
+
+def upsert_notification(conn, user_id: int, title: str, message: str, ntype: str, created_at: str, dedupe_key: str | None = None):
+    """
+    Inserts or updates a notification idempotently using (user_id, dedupe_key) so the
+    same event never creates duplicate notification rows.
+    """
+    if dedupe_key:
+        conn.execute(
+            """
+            INSERT INTO notifications (user_id, title, message, type, dedupe_key, is_read, created_at)
+            VALUES (%s, %s, %s, %s, %s, 0, %s)
+            ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO UPDATE SET
+                title = EXCLUDED.title,
+                message = EXCLUDED.message,
+                type = EXCLUDED.type,
+                created_at = EXCLUDED.created_at
+            """,
+            (user_id, title, message, ntype, dedupe_key, created_at),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO notifications (user_id, title, message, type, is_read, created_at)
+            VALUES (%s, %s, %s, %s, 0, %s)
+            """,
+            (user_id, title, message, ntype, created_at),
+        )
 
 def migrate_legacy_icons(cursor, conn):
     """
