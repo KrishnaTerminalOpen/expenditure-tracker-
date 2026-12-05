@@ -25,7 +25,7 @@ from flask import (
     session, flash, jsonify, Response, make_response
 )
 from dotenv import load_dotenv
-from database import get_db, close_db, init_db, hash_pw, check_pw, sync_account_balance
+from database import get_db, close_db, init_db, hash_pw, check_pw, sync_account_balance, execute_transfer, transaction, upsert_notification
 from pdf_generator import generate_expense_pdf
 from avatars import get_avatar_for_user, get_initials
 from assistant_service import check_and_record_rate_limit, run_assistant_turn
@@ -53,6 +53,9 @@ from security_service import (
     build_otpauth_uri,
     generate_backup_codes,
     consume_backup_code,
+    encrypt_totp_secret,
+    decrypt_totp_secret,
+    cleanup_expired_security_records,
     check_login_lockout,
     record_login_failure,
     clear_login_failures,
@@ -72,7 +75,9 @@ from period_summary import (
     get_month_bounds,
     get_previous_month_bounds,
     get_period_summary,
+    compute_summary_from_rows,
     build_daily_series_to_today,
+    parse_expense_local_date,
     to_utc_timestamp_str,
 )
 advance_subscription_due_date = advance_one_cycle
@@ -490,7 +495,7 @@ def enforce_compulsory_budget():
                     (stoken, session['user_id'])
                 ).fetchone()
                 conn.close()
-                is_revoked = bool(srow and srow['is_revoked'] == 1)
+                is_revoked = bool(srow and srow['is_revoked'])
                 _SESSION_REVOKED_CACHE[stoken] = (is_revoked, now_ts + 45)
             except Exception:
                 is_revoked = False
@@ -770,7 +775,7 @@ def login():
             user_google_id = user['google_id']
             user_avatar = user['avatar']
             user_budget = float(user['monthly_budget'] or 0.0)
-            two_fa_enabled = int(user['two_factor_enabled'] or 0)
+            two_fa_enabled = bool(user.get('totp_enabled') or user.get('two_factor_enabled'))
 
             # Check if cookie has a saved budget for this user
             cookie_budget_raw = request.cookies.get('spendwise_saved_budget')
@@ -789,7 +794,7 @@ def login():
                 conn.commit()
                 user_budget = client_budget
 
-            if two_fa_enabled == 1:
+            if two_fa_enabled:
                 conn.close()
                 session.clear()
                 session['pending_2fa_user_id'] = user_id
@@ -852,12 +857,14 @@ def login_2fa():
             return redirect(url_for('login'))
 
         ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
-        valid_totp = verify_totp_code(user['two_factor_secret'], code)
+        raw_secret = decrypt_totp_secret(user.get('totp_secret') or user.get('two_factor_secret'))
+        valid_totp = verify_totp_code(raw_secret, code)
         valid_backup = False
         if not valid_totp:
-            valid_backup, updated_codes = consume_backup_code(user['two_factor_backup_codes'], code)
+            stored_codes = user.get('totp_backup_codes') or user.get('two_factor_backup_codes')
+            valid_backup, updated_codes = consume_backup_code(stored_codes, code)
             if valid_backup:
-                conn.execute("UPDATE users SET two_factor_backup_codes = %s WHERE id = %s", (updated_codes, user['id']))
+                conn.execute("UPDATE users SET totp_backup_codes = %s WHERE id = %s", (updated_codes, user['id']))
                 conn.commit()
 
         if valid_totp or valid_backup:
@@ -1095,7 +1102,7 @@ def logout():
         try:
             conn = get_db()
             if tok:
-                conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE session_token = %s AND user_id = %s", (tok, uid))
+                conn.execute("UPDATE user_sessions SET is_revoked = TRUE WHERE session_token = %s AND user_id = %s", (tok, uid))
             log_audit_event(conn, uid, 'LOGOUT', 'User signed out', ip_addr)
             conn.close()
         except Exception:
@@ -1147,7 +1154,7 @@ def profile():
 
     # Active sessions & audit log
     sess_rows = conn.execute(
-        "SELECT id, session_token, user_agent, ip_addr, created_at, last_seen FROM user_sessions WHERE user_id = %s AND is_revoked = 0 ORDER BY id DESC LIMIT 15",
+        "SELECT id, session_token, user_agent, ip_addr, created_at, last_seen FROM user_sessions WHERE user_id = %s AND is_revoked = FALSE ORDER BY id DESC LIMIT 15",
         (user['id'],)
     ).fetchall()
     curr_tok = session.get('session_token')
@@ -1168,9 +1175,9 @@ def profile():
     ).fetchall()
 
     has_password = bool(user['password_hash'] and not str(user['password_hash']).startswith('google_oauth_'))
-    two_factor_enabled = int(user['two_factor_enabled'] or 0) == 1
+    two_factor_enabled = bool(user.get('totp_enabled') or user.get('two_factor_enabled'))
     api_keys = conn.execute(
-        "SELECT id, name, key_prefix, created_at, last_used_at FROM api_keys WHERE user_id = %s AND is_revoked = 0 ORDER BY id DESC",
+        "SELECT id, name, key_prefix, created_at, last_used_at FROM api_keys WHERE user_id = %s AND is_revoked = FALSE ORDER BY id DESC",
         (user['id'],)
     ).fetchall()
     conn.close()
@@ -1224,7 +1231,7 @@ def revoke_api_key(key_id):
         return redirect(url_for('login'))
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
-    conn.execute("UPDATE api_keys SET is_revoked = 1 WHERE id = %s AND user_id = %s", (key_id, user['id']))
+    conn.execute("UPDATE api_keys SET is_revoked = TRUE WHERE id = %s AND user_id = %s", (key_id, user['id']))
     log_audit_event(conn, user['id'], 'API_KEY_REVOKED', f'Revoked API key #{key_id}', ip_addr)
     conn.commit()
     conn.close()
@@ -1257,11 +1264,12 @@ def enable_2fa():
         return redirect(url_for('profile'))
 
     plain_codes, hashed_codes = generate_backup_codes(8)
+    encrypted_secret = encrypt_totp_secret(secret)
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
     conn.execute(
-        "UPDATE users SET two_factor_enabled = 1, two_factor_secret = %s, two_factor_backup_codes = %s WHERE id = %s",
-        (secret, json.dumps(hashed_codes), user['id'])
+        "UPDATE users SET totp_enabled = TRUE, totp_secret = %s, totp_backup_codes = %s WHERE id = %s",
+        (encrypted_secret, json.dumps(hashed_codes), user['id'])
     )
     log_audit_event(conn, user['id'], '2FA_ENABLED', 'Two-factor authentication enabled', ip_addr)
     conn.commit()
@@ -1287,8 +1295,8 @@ def disable_2fa():
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
     conn.execute(
-        "UPDATE users SET two_factor_enabled = 0, two_factor_secret = NULL, two_factor_backup_codes = NULL WHERE id = %s",
-        (user['id'],)
+        "UPDATE users SET totp_enabled = FALSE, totp_secret = NULL, totp_backup_codes = %s WHERE id = %s",
+        ('[]', user['id'])
     )
     log_audit_event(conn, user['id'], '2FA_DISABLED', 'Two-factor authentication disabled', ip_addr)
     conn.commit()
@@ -1305,7 +1313,7 @@ def revoke_session(sess_id):
         return redirect(url_for('login'))
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
-    conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE id = %s AND user_id = %s", (sess_id, user['id']))
+    conn.execute("UPDATE user_sessions SET is_revoked = TRUE WHERE id = %s AND user_id = %s", (sess_id, user['id']))
     _SESSION_REVOKED_CACHE.clear()
     log_audit_event(conn, user['id'], 'SESSION_REVOKED', f'Revoked session #{sess_id}', ip_addr)
     conn.commit()
@@ -1324,7 +1332,7 @@ def revoke_other_sessions():
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     conn = get_db()
     conn.execute(
-        "UPDATE user_sessions SET is_revoked = 1 WHERE user_id = %s AND session_token != %s",
+        "UPDATE user_sessions SET is_revoked = TRUE WHERE user_id = %s AND session_token != %s",
         (user['id'], curr_tok)
     )
     _SESSION_REVOKED_CACHE.clear()
@@ -1357,7 +1365,7 @@ def export_all_data_json():
             "currency": user['currency'],
             "monthly_budget": user['monthly_budget'],
             "theme": user['theme'],
-            "two_factor_enabled": bool(user['two_factor_enabled']),
+            "two_factor_enabled": bool(user.get('totp_enabled') or user.get('two_factor_enabled')),
             "created_at": str(user['created_at'] or ''),
         },
         "accounts": fetch_dicts("SELECT * FROM accounts WHERE user_id = %s"),
@@ -1368,7 +1376,18 @@ def export_all_data_json():
         "payment_methods": fetch_dicts("SELECT * FROM payment_methods WHERE user_id = %s"),
         "subscriptions": fetch_dicts("SELECT * FROM subscriptions WHERE user_id = %s"),
         "savings_goals": fetch_dicts("SELECT * FROM savings_goals WHERE user_id = %s"),
+        "savings_contributions": fetch_dicts("SELECT * FROM savings_contributions WHERE user_id = %s"),
+        "notifications": fetch_dicts("SELECT * FROM notifications WHERE user_id = %s ORDER BY id DESC"),
         "split_groups": fetch_dicts("SELECT * FROM split_groups WHERE user_id = %s"),
+        "split_members": fetch_dicts("SELECT m.* FROM split_members m JOIN split_groups g ON m.group_id = g.id WHERE g.user_id = %s"),
+        "split_expenses": fetch_dicts("SELECT * FROM split_expenses WHERE user_id = %s"),
+        "split_shares": fetch_dicts("SELECT s.* FROM split_shares s JOIN split_expenses e ON s.split_expense_id = e.id WHERE e.user_id = %s"),
+        "split_settlements": fetch_dicts("SELECT * FROM split_settlements WHERE user_id = %s"),
+        "receipts": fetch_dicts("SELECT id, filename, mime_type, file_size, created_at FROM receipts WHERE user_id = %s ORDER BY id DESC"),
+        "category_training_data": fetch_dicts("SELECT * FROM category_training_data WHERE user_id = %s ORDER BY id DESC"),
+        "ai_chat_messages": fetch_dicts("SELECT id, role, content, pending_action, action_status, created_at FROM ai_chat_messages WHERE user_id = %s ORDER BY id ASC"),
+        "user_sessions": fetch_dicts("SELECT id, user_agent, ip_addr, created_at, last_seen, is_revoked FROM user_sessions WHERE user_id = %s ORDER BY id DESC"),
+        "api_keys": fetch_dicts("SELECT id, name, key_prefix, created_at, last_used_at, is_revoked FROM api_keys WHERE user_id = %s ORDER BY id DESC"),
         "audit_logs": fetch_dicts("SELECT action, details, ip_addr, created_at FROM audit_logs WHERE user_id = %s ORDER BY id DESC"),
     }
     log_audit_event(conn, uid, 'EXPORT_JSON', 'Downloaded full account data as JSON', ip_addr)
@@ -1487,6 +1506,16 @@ def dashboard():
         current_page='dashboard',
         **dash_context
     )
+
+
+@app.route('/api/health', methods=['GET'])
+def api_health():
+    try:
+        conn = get_db()
+        conn.execute("SELECT 1").fetchone()
+        return jsonify({"status": "ok"}), 200
+    except Exception:
+        return jsonify({"status": "unavailable"}), 503
 
 
 @app.route('/api/dashboard/summary')
@@ -1880,7 +1909,7 @@ def expenses():
     params = [uid]
 
     if search_query:
-        sql += " AND (e.title LIKE %s OR e.category LIKE %s OR e.notes LIKE %s)"
+        sql += " AND (e.title ILIKE %s OR e.category ILIKE %s OR e.notes ILIKE %s)"
         wild = f"%{search_query}%"
         params.extend([wild, wild, wild])
 
@@ -1899,6 +1928,19 @@ def expenses():
     sql += " ORDER BY e.expense_date DESC, e.id DESC"
 
     all_rows = conn.execute(sql, params).fetchall()
+    if period_filter and period_filter not in ('All', 'All Time'):
+        today_ist = get_user_today(DEFAULT_TIMEZONE)
+        if period_filter == 'Today':
+            p_start, p_end = today_ist, today_ist
+        elif period_filter == 'Last Month':
+            p_start, p_end = get_previous_month_bounds(today_ist)
+        else:  # 'This Month'
+            p_start, p_end = get_month_bounds(today_ist)
+        all_rows = [
+            r for r in all_rows
+            if (ld := parse_expense_local_date(r['expense_date'], DEFAULT_TIMEZONE)) is not None
+            and p_start <= ld <= p_end
+        ]
     total_count = len(all_rows)
     total_pages = max(1, (total_count + per_page - 1) // per_page)
     offset = (page - 1) * per_page
@@ -2586,20 +2628,8 @@ def generate_rule_based_insights(uid, conn):
     prev_summary = get_period_summary(conn, uid, prev_start, prev_end, tz_name=DEFAULT_TIMEZONE, today_date=today)
 
     def upsert_insight(title, message, itype):
-        existing = conn.execute(
-            "SELECT id FROM notifications WHERE user_id = %s AND title = %s",
-            (uid, title)
-        ).fetchone()
-        if existing:
-            conn.execute(
-                "UPDATE notifications SET message = %s, type = %s, created_at = %s WHERE id = %s",
-                (message, itype, now_str, existing['id'])
-            )
-        else:
-            conn.execute(
-                "INSERT INTO notifications (user_id, title, message, type, is_read, created_at) VALUES (%s, %s, %s, %s, 0, %s)",
-                (uid, title, message, itype, now_str)
-            )
+        d_key = f"insight:{title.strip().lower()}"
+        upsert_notification(conn, uid, title, message, itype, now_str, dedupe_key=d_key)
 
     # 1. Category over 80% of budget (using current calendar month spent from shared summary)
     cat_budgets = conn.execute("""
@@ -2903,16 +2933,15 @@ def history():
     category_filter = request.args.get('category', '').strip()
     payment_filter = request.args.get('payment', '').strip()
 
-    now = datetime.now()
-    import calendar
-    _, last_day = calendar.monthrange(now.year, now.month)
-    default_start = date(now.year, now.month, 1).strftime('%Y-%m-%d')
-    default_end = date(now.year, now.month, last_day).strftime('%Y-%m-%d')
+    today_ist = get_user_today(DEFAULT_TIMEZONE)
+    month_start_ist, month_end_ist = get_month_bounds(today_ist)
+    default_start = month_start_ist.strftime('%Y-%m-%d')
+    default_end = month_end_ist.strftime('%Y-%m-%d')
 
     start_date = request.args.get('start_date', '').strip()
     end_date = request.args.get('end_date', '').strip()
 
-    # Default to current month if not explicitly specified
+    # Default to current calendar month in Asia/Kolkata if not explicitly specified
     if not start_date and not end_date and 'all' not in request.args:
         start_date = default_start
         end_date = default_end
@@ -2923,15 +2952,8 @@ def history():
     sql = "SELECT * FROM expenses WHERE user_id = %s"
     params = [uid]
 
-    if start_date:
-        sql += " AND expense_date >= %s"
-        params.append(f"{start_date} 00:00:00")
-    if end_date:
-        sql += " AND expense_date <= %s"
-        params.append(f"{end_date} 23:59:59")
-
     if search_query:
-        sql += " AND (title LIKE %s OR category LIKE %s OR notes LIKE %s)"
+        sql += " AND (title ILIKE %s OR category ILIKE %s OR notes ILIKE %s)"
         wild = f"%{search_query}%"
         params.extend([wild, wild, wild])
 
@@ -2945,18 +2967,34 @@ def history():
 
     sql += " ORDER BY expense_date DESC, id DESC"
 
-    all_rows = conn.execute(sql, params).fetchall()
-    total_count = len(all_rows)
+    raw_rows = conn.execute(sql, params).fetchall()
+    # Filter & summarize using the single shared period-summary helper in Asia/Kolkata
+    hist_summary = compute_summary_from_rows(
+        raw_rows,
+        start_date or None,
+        end_date or None,
+        tz_name=DEFAULT_TIMEZONE,
+        today_date=today_ist,
+    )
+    start_d_obj = parse_expense_local_date(start_date, DEFAULT_TIMEZONE) if start_date else None
+    end_d_obj = parse_expense_local_date(end_date, DEFAULT_TIMEZONE) if end_date else None
+    all_rows = [
+        r for r in raw_rows
+        if (ld := parse_expense_local_date(r['expense_date'], DEFAULT_TIMEZONE)) is not None
+        and (not start_d_obj or ld >= start_d_obj)
+        and (not end_d_obj or ld <= end_d_obj)
+    ]
+
+    total_count = hist_summary['count']
     total_pages = max(1, (total_count + per_page - 1) // per_page)
     offset = (page - 1) * per_page
     paged_expenses = all_rows[offset:offset + per_page]
 
-    # Filtered Summary
-    total_expenses = sum(r['amount'] for r in all_rows)
-    highest_expense = max([r['amount'] for r in all_rows], default=0.0)
-    lowest_expense = min([r['amount'] for r in all_rows], default=0.0)
-    distinct_days = len(set(r['expense_date'][:10] for r in all_rows)) or 1
-    avg_daily = total_expenses / distinct_days
+    # Filtered Summary (from shared period-summary source of truth)
+    total_expenses = hist_summary['total_spent']
+    highest_expense = max([float(r['amount']) for r in all_rows], default=0.0)
+    lowest_expense = min([float(r['amount']) for r in all_rows], default=0.0)
+    avg_daily = hist_summary['avg_daily']
 
     # Dropdown options
     categories = conn.execute("SELECT * FROM categories WHERE user_id = %s", (uid,)).fetchall()
@@ -3030,9 +3068,9 @@ def export_pdf():
     ip_addr = request.headers.get('X-Forwarded-For', request.remote_addr or '').split(',')[0].strip()
     log_audit_event(conn, user['id'], 'EXPORT_PDF', f'Exported {len(rows)} expenses to PDF', ip_addr)
 
-    total_expenses = sum(r['amount'] for r in rows)
-    highest_expense = max([r['amount'] for r in rows], default=0.0)
-    distinct_days = len(set(r['expense_date'][:10] for r in rows)) or 1
+    total_expenses = sum(float(r['amount']) for r in rows)
+    highest_expense = max([float(r['amount']) for r in rows], default=0.0)
+    distinct_days = len({parse_expense_local_date(r['expense_date'], DEFAULT_TIMEZONE) for r in rows if r['expense_date']}) or 1
     summary = {
         'total_expenses': total_expenses,
         'total_count': len(rows),
@@ -3354,19 +3392,22 @@ def savings_goals():
         ORDER BY status ASC, id DESC
     """, (uid,)).fetchall()
 
-    # Compute average monthly contributions per goal from savings_contributions
+    # Compute goal progress by SUM(savings_contributions.amount)
     contrib_rows = conn.execute("""
-        SELECT goal_id, SUM(amount) as total_c, COUNT(DISTINCT SUBSTR(contribution_date, 1, 7)) as c_months
+        SELECT goal_id,
+               COALESCE(SUM(amount), 0.0) as total_c,
+               COUNT(DISTINCT SUBSTR(contribution_date, 1, 7)) as c_months
         FROM savings_contributions
         WHERE user_id = %s
         GROUP BY goal_id
     """, (uid,)).fetchall()
+    contrib_sum_map = {r['goal_id']: float(r['total_c'] or 0.0) for r in contrib_rows}
     contrib_avg_map = {
         r['goal_id']: (float(r['total_c'] or 0.0) / max(1, int(r['c_months'] or 1)))
         for r in contrib_rows
     }
 
-    today = date.today()
+    today = get_user_today(DEFAULT_TIMEZONE)
     goals = []
     total_saved = 0.0
     total_target = 0.0
@@ -3376,7 +3417,9 @@ def savings_goals():
     for r in raw_goals:
         d = dict(r)
         target_amt = float(d['target_amount'] or 0.0)
-        curr_amt = float(d['current_amount'] or 0.0)
+        # Prefer SUM(savings_contributions.amount) when contributions exist
+        curr_amt = contrib_sum_map.get(d['id'], float(d['current_amount'] or 0.0))
+        d['current_amount'] = curr_amt
         rem_amt = max(0.0, target_amt - curr_amt)
         pct = round((curr_amt / target_amt) * 100) if target_amt > 0 else 0
         d['pct'] = pct
@@ -3595,21 +3638,28 @@ def savings_goal_deposit(goal_id):
     conn = get_db()
     try:
         goal = conn.execute("SELECT * FROM savings_goals WHERE id = %s AND user_id = %s", (goal_id, user['id'])).fetchone()
-        if not goal:
-            goal = conn.execute("SELECT * FROM savings_goals WHERE id = %s", (goal_id,)).fetchone()
 
         if goal:
-            curr_amt = float(goal['current_amount'] or 0.0)
             target_amt = float(goal['target_amount'] or 0.0)
-            new_amt = curr_amt + amount
-            new_status = 'achieved' if new_amt >= target_amt else 'in_progress'
-
-            conn.execute("UPDATE savings_goals SET current_amount = %s, status = %s WHERE id = %s", (new_amt, new_status, goal['id']))
-            conn.execute("""
-                INSERT INTO savings_contributions (goal_id, user_id, amount, contribution_date, notes)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (goal['id'], user['id'], amount, date.today().strftime('%Y-%m-%d'), notes))
-            conn.commit()
+            today_str = get_user_today(DEFAULT_TIMEZONE).strftime('%Y-%m-%d')
+            with transaction(conn):
+                conn.execute(
+                    """
+                    INSERT INTO savings_contributions (goal_id, user_id, amount, contribution_date, notes)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (goal['id'], user['id'], amount, today_str, notes),
+                )
+                sum_row = conn.execute(
+                    "SELECT COALESCE(SUM(amount), 0.0) AS total_saved FROM savings_contributions WHERE goal_id = %s AND user_id = %s",
+                    (goal['id'], user['id']),
+                ).fetchone()
+                new_amt = float(sum_row['total_saved'] or 0.0)
+                new_status = 'achieved' if new_amt >= target_amt else 'in_progress'
+                conn.execute(
+                    "UPDATE savings_goals SET current_amount = %s, status = %s WHERE id = %s AND user_id = %s",
+                    (new_amt, new_status, goal['id'], user['id']),
+                )
 
             if new_status == 'achieved' and goal['status'] != 'achieved':
                 flash(f"🎉 CONGRATULATIONS! You achieved your milestone goal '{goal['title']}'!", "success")
@@ -3864,19 +3914,11 @@ def add_transfer():
             flash("Invalid account selected for transfer.", "danger")
             return redirect(url_for('accounts'))
 
-        conn.execute("""
-            INSERT INTO transfers (user_id, from_account_id, to_account_id, amount, transfer_date, notes)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """, (uid, from_id, to_id, amount, transfer_date, notes))
-        conn.commit()
-
-        sync_account_balance(from_id, conn)
-        sync_account_balance(to_id, conn)
+        execute_transfer(conn, uid, from_id, to_id, amount, transfer_date, notes)
         invalidate_dashboard_cache(uid)
 
         flash(f"Successfully transferred ₹{amount:,.0f} from {from_acc['name']} to {to_acc['name']}!", "success")
     except Exception as e:
-        conn.rollback()
         flash(f"Error recording transfer: {str(e)}", "danger")
     finally:
         conn.close()
@@ -3897,12 +3939,12 @@ def delete_transfer(transfer_id):
 
         from_id = tr['from_account_id']
         to_id = tr['to_account_id']
+        amt = float(tr['amount'] or 0.0)
 
-        conn.execute("DELETE FROM transfers WHERE id = %s AND user_id = %s", (transfer_id, uid))
-        conn.commit()
-
-        sync_account_balance(from_id, conn)
-        sync_account_balance(to_id, conn)
+        with transaction(conn):
+            conn.execute("DELETE FROM transfers WHERE id = %s AND user_id = %s", (transfer_id, uid))
+            conn.execute("UPDATE accounts SET current_balance = current_balance + %s WHERE id = %s AND user_id = %s", (amt, from_id, uid))
+            conn.execute("UPDATE accounts SET current_balance = current_balance - %s WHERE id = %s AND user_id = %s", (amt, to_id, uid))
         invalidate_dashboard_cache(uid)
 
         flash("Transfer record deleted and account balances reverted.", "info")
@@ -3944,7 +3986,7 @@ def income():
     params = [uid]
 
     if search_query:
-        sql += " AND (i.title LIKE %s OR i.notes LIKE %s OR i.source LIKE %s)"
+        sql += " AND (i.title ILIKE %s OR i.notes ILIKE %s OR i.source ILIKE %s)"
         wild = f"%{search_query}%"
         params.extend([wild, wild, wild])
 
@@ -3967,12 +4009,18 @@ def income():
     offset = (page - 1) * per_page
     paged_income = all_rows[offset:offset + per_page]
 
-    # Metrics
-    curr_month = date.today().strftime('%Y-%m')
+    # Metrics (Asia/Kolkata current calendar month + shared period summary)
+    today_ist = get_user_today(DEFAULT_TIMEZONE)
+    month_start_ist, month_end_ist = get_month_bounds(today_ist)
     total_income_all = sum(float(r['amount'] or 0.0) for r in all_rows)
-    month_income_rows = conn.execute("SELECT amount, is_recurring FROM income WHERE user_id = %s AND SUBSTR(income_date, 1, 7) = %s", (uid, curr_month)).fetchall()
+    all_inc_rows = conn.execute("SELECT amount, income_date, is_recurring FROM income WHERE user_id = %s", (uid,)).fetchall()
+    month_income_rows = [
+        r for r in all_inc_rows
+        if (ld := parse_expense_local_date(r['income_date'], DEFAULT_TIMEZONE)) is not None
+        and month_start_ist <= ld <= month_end_ist
+    ]
     total_income_month = sum(float(r['amount'] or 0.0) for r in month_income_rows)
-    recurring_income_month = sum(float(r['amount'] or 0.0) for r in month_income_rows if r['is_recurring'] == 1)
+    recurring_income_month = sum(float(r['amount'] or 0.0) for r in month_income_rows if bool(r['is_recurring']))
 
     source_stats = conn.execute("""
         SELECT source, SUM(amount) as s_amt
@@ -3987,8 +4035,9 @@ def income():
 
     accounts = conn.execute("SELECT id, name, type, current_balance, icon, color, is_default FROM accounts WHERE user_id = %s ORDER BY is_default DESC, name ASC", (uid,)).fetchall()
 
-    # Relocated from Dashboard: Cash Flow & Savings Rate %
-    month_expenses = float(conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE user_id = %s AND SUBSTR(expense_date, 1, 7) = %s", (uid, curr_month)).fetchone()[0] or 0.0)
+    # Relocated from Dashboard: Cash Flow & Savings Rate % (from shared period summary)
+    month_summary = get_period_summary(conn, uid, month_start_ist, month_end_ist, tz_name=DEFAULT_TIMEZONE, today_date=today_ist)
+    month_expenses = month_summary['total_spent']
     cash_flow = round(total_income_month - month_expenses, 2)
     savings_rate = round(((total_income_month - month_expenses) / total_income_month) * 100, 1) if total_income_month > 0 else 0.0
 
@@ -4681,10 +4730,13 @@ def assistant():
     for h in history:
         pending_obj = None
         if h['pending_action']:
-            try:
-                pending_obj = json.loads(h['pending_action'])
-            except Exception:
-                pending_obj = None
+            if isinstance(h['pending_action'], (dict, list)):
+                pending_obj = h['pending_action']
+            else:
+                try:
+                    pending_obj = json.loads(h['pending_action'])
+                except Exception:
+                    pending_obj = None
         parsed_history.append({
             'id': h['id'],
             'role': h['role'],
@@ -4729,10 +4781,13 @@ def api_assistant_history():
     for r in rows:
         pending_obj = None
         if r['pending_action']:
-            try:
-                pending_obj = json.loads(r['pending_action'])
-            except Exception:
-                pending_obj = None
+            if isinstance(r['pending_action'], (dict, list)):
+                pending_obj = r['pending_action']
+            else:
+                try:
+                    pending_obj = json.loads(r['pending_action'])
+                except Exception:
+                    pending_obj = None
         messages.append({
             "id": r['id'],
             "role": r['role'],
@@ -4846,10 +4901,13 @@ def api_assistant_confirm_expense():
 
         draft = {}
         if msg_row['pending_action']:
-            try:
-                draft = json.loads(msg_row['pending_action'])
-            except Exception:
-                draft = {}
+            if isinstance(msg_row['pending_action'], dict):
+                draft = msg_row['pending_action']
+            else:
+                try:
+                    draft = json.loads(msg_row['pending_action'])
+                except Exception:
+                    draft = {}
 
         title = str(data.get('title') if data.get('title') is not None else draft.get('title', '')).strip()[:120]
         if not title:
@@ -4866,12 +4924,13 @@ def api_assistant_confirm_expense():
         payment_method = str(data.get('payment_method') or draft.get('payment_method') or 'UPI').strip()
         notes = str(data.get('notes') if data.get('notes') is not None else draft.get('notes', '')).strip()[:200]
 
-        raw_date = str(data.get('expense_date') or draft.get('expense_date') or date.today().strftime('%Y-%m-%d')).strip()[:10]
+        today_ist_str = get_user_today(DEFAULT_TIMEZONE).strftime('%Y-%m-%d')
+        raw_date = str(data.get('expense_date') or draft.get('expense_date') or today_ist_str).strip()[:10]
         try:
             datetime.strptime(raw_date, '%Y-%m-%d')
         except ValueError:
-            raw_date = date.today().strftime('%Y-%m-%d')
-        expense_date = f"{raw_date} {datetime.now().strftime('%H:%M')}"
+            raw_date = today_ist_str
+        expense_date = f"{raw_date} {get_user_now(DEFAULT_TIMEZONE).strftime('%H:%M')}"
 
         req_acc_id = data.get('account_id') or draft.get('account_id')
         acc_row = None
@@ -4979,6 +5038,33 @@ def api_assistant_clear():
 # MODULE 6: SPLIT EXPENSES (SPLITWISE-STYLE)
 # ==========================================
 
+def _get_authorized_split_group(conn, group_id, uid, user_email=None):
+    """Return the split_groups row only if uid owns it or is a member of it by email."""
+    email = (user_email or "").strip().lower()
+    return conn.execute(
+        """
+        SELECT g.*
+        FROM split_groups g
+        WHERE g.id = %s
+          AND (
+              g.user_id = %s
+              OR (%s <> '' AND EXISTS (
+                  SELECT 1 FROM split_members m
+                  WHERE m.group_id = g.id
+                    AND LOWER(COALESCE(m.email, '')) = %s
+              ))
+          )
+        """,
+        (group_id, uid, email, email)
+    ).fetchone()
+
+
+def _fmt_split_date(val):
+    if hasattr(val, 'strftime'):
+        return val.strftime('%Y-%m-%d')
+    return str(val or '')[:10]
+
+
 @app.route('/splits')
 @login_required
 def splits():
@@ -4987,6 +5073,7 @@ def splits():
         session.clear()
         return redirect(url_for('login'))
     uid = user['id']
+    user_email = (user['email'] or '').strip().lower()
     conn = get_db()
 
     groups = conn.execute("""
@@ -4995,8 +5082,13 @@ def splits():
                (SELECT COALESCE(SUM(e.amount), 0.0) FROM split_expenses e WHERE e.group_id = g.id) AS total_spend
         FROM split_groups g
         WHERE g.user_id = %s
+           OR (%s <> '' AND EXISTS (
+               SELECT 1 FROM split_members m
+               WHERE m.group_id = g.id
+                 AND LOWER(COALESCE(m.email, '')) = %s
+           ))
         ORDER BY g.id DESC
-    """, (uid,)).fetchall()
+    """, (uid, user_email, user_email)).fetchall()
 
     selected_group = None
     req_gid = request.args.get('group_id', '').strip()
@@ -5022,21 +5114,21 @@ def splits():
         ).fetchall()
         member_ids = [m['id'] for m in members]
         member_info = {
-            m['id']: {"name": m['name'], "email": m['email'] or "", "upi_id": m['upi_id'] or "", "is_self": m['is_self']}
+            m['id']: {"name": m['name'], "email": m['email'] or "", "upi_id": m['upi_id'] or "", "is_self": bool(m['is_self'])}
             for m in members
         }
 
         exp_rows = conn.execute(
-            "SELECT * FROM split_expenses WHERE group_id = %s AND user_id = %s ORDER BY expense_date DESC, id DESC",
-            (gid, uid)
+            "SELECT * FROM split_expenses WHERE group_id = %s ORDER BY expense_date DESC, id DESC",
+            (gid,)
         ).fetchall()
         share_rows = conn.execute(
             """
             SELECT s.* FROM split_shares s
             JOIN split_expenses e ON s.split_expense_id = e.id
-            WHERE e.group_id = %s AND e.user_id = %s
+            WHERE e.group_id = %s
             """,
-            (gid, uid)
+            (gid,)
         ).fetchall()
 
         shares_by_exp = {}
@@ -5054,14 +5146,14 @@ def splits():
                 "kind": "expense",
                 "title": er['title'],
                 "amount": float(er['amount'] or 0.0),
-                "date": er['expense_date'],
+                "date": _fmt_split_date(er['expense_date']),
                 "subtitle": f"Paid by {payer_name} • {er['split_type'].title()} split ({len(ed['shares'])} members)",
                 "sort_ts": str(er['expense_date'])
             })
 
         sett_rows = conn.execute(
-            "SELECT * FROM split_settlements WHERE group_id = %s AND user_id = %s ORDER BY settled_date DESC, id DESC",
-            (gid, uid)
+            "SELECT * FROM split_settlements WHERE group_id = %s ORDER BY settled_date DESC, id DESC",
+            (gid,)
         ).fetchall()
         settlements = [dict(s) for s in sett_rows]
         for sr in settlements:
@@ -5071,7 +5163,7 @@ def splits():
                 "kind": "settlement",
                 "title": f"{f_name} paid {t_name}",
                 "amount": float(sr['amount'] or 0.0),
-                "date": sr['settled_date'],
+                "date": _fmt_split_date(sr['settled_date']),
                 "subtitle": "Debt settlement recorded",
                 "sort_ts": str(sr['settled_date'])
             })
@@ -5086,7 +5178,7 @@ def splits():
                 "name": m['name'],
                 "email": m['email'] or "",
                 "upi_id": m['upi_id'] or "",
-                "is_self": m['is_self'],
+                "is_self": bool(m['is_self']),
                 "balance": bal,
             })
 
@@ -5128,42 +5220,41 @@ def add_split_group():
 
     conn = get_db()
     try:
-        cur = conn.execute(
-            "INSERT INTO split_groups (user_id, name, type) VALUES (%s, %s, %s) RETURNING id",
-            (uid, name, g_type)
-        )
-        gid = cur.fetchone()['id']
+        with transaction(conn):
+            cur = conn.execute(
+                "INSERT INTO split_groups (user_id, name, type) VALUES (%s, %s, %s) RETURNING id",
+                (uid, name, g_type)
+            )
+            gid = cur.fetchone()['id']
 
-        # Automatically add logged-in user as primary member
-        self_name = (user['name'] or 'You').strip()
-        conn.execute(
-            "INSERT INTO split_members (group_id, name, email, is_self) VALUES (%s, %s, %s, 1)",
-            (gid, self_name, user['email'] or '')
-        )
+            # Automatically add logged-in user as primary member
+            self_name = (user['name'] or 'You').strip()
+            conn.execute(
+                "INSERT INTO split_members (user_id, group_id, name, email, is_self) VALUES (%s, %s, %s, %s, %s)",
+                (uid, gid, self_name, user['email'] or '', True)
+            )
 
-        # Parse comma-separated names or emails
-        if initial_members_raw:
-            for item in initial_members_raw.split(','):
-                token = item.strip()
-                if not token:
-                    continue
-                if '@' in token:
-                    m_name = token.split('@')[0].replace('.', ' ').title()
-                    conn.execute(
-                        "INSERT INTO split_members (group_id, name, email, is_self) VALUES (%s, %s, %s, 0)",
-                        (gid, m_name, token)
-                    )
-                else:
-                    conn.execute(
-                        "INSERT INTO split_members (group_id, name, email, is_self) VALUES (%s, %s, '', 0)",
-                        (gid, token[:60])
-                    )
+            # Parse comma-separated names or emails
+            if initial_members_raw:
+                for item in initial_members_raw.split(','):
+                    token = item.strip()
+                    if not token:
+                        continue
+                    if '@' in token:
+                        m_name = token.split('@')[0].replace('.', ' ').title()
+                        conn.execute(
+                            "INSERT INTO split_members (user_id, group_id, name, email, is_self) VALUES (%s, %s, %s, %s, %s)",
+                            (uid, gid, m_name, token, False)
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO split_members (user_id, group_id, name, email, is_self) VALUES (%s, %s, %s, '', %s)",
+                            (uid, gid, token[:60], False)
+                        )
 
-        conn.commit()
         flash(f"Group '{name}' created!", "success")
         return redirect(url_for('splits', group_id=gid))
     except Exception as e:
-        conn.rollback()
         flash(f"Error creating group: {str(e)}", "danger")
         return redirect(url_for('splits'))
     finally:
@@ -5190,19 +5281,18 @@ def add_split_member(group_id):
 
     conn = get_db()
     try:
-        grp = conn.execute("SELECT id FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid)).fetchone()
-        if not grp:
-            flash("Group not found.", "danger")
-            return redirect(url_for('splits'))
+        with transaction(conn):
+            grp = _get_authorized_split_group(conn, group_id, uid, user['email'])
+            if not grp:
+                flash("Group not found.", "danger")
+                return redirect(url_for('splits'))
 
-        conn.execute(
-            "INSERT INTO split_members (group_id, name, email, upi_id, is_self) VALUES (%s, %s, %s, %s, 0)",
-            (group_id, name, email, upi_id)
-        )
-        conn.commit()
+            conn.execute(
+                "INSERT INTO split_members (user_id, group_id, name, email, upi_id, is_self) VALUES (%s, %s, %s, %s, %s, %s)",
+                (uid, group_id, name, email, upi_id, False)
+            )
         flash(f"Added {name} to the group.", "success")
     except Exception as e:
-        conn.rollback()
         flash(f"Error adding member: {str(e)}", "danger")
     finally:
         conn.close()
@@ -5224,7 +5314,7 @@ def add_split_expense(group_id):
     except (ValueError, TypeError):
         amount = 0.0
     split_type = request.form.get('split_type', 'equal').strip()
-    expense_date = (request.form.get('expense_date') or date.today().strftime('%Y-%m-%d')).strip()[:10]
+    expense_date = (request.form.get('expense_date') or get_user_today(DEFAULT_TIMEZONE)).strip()[:10]
     try:
         paid_by = int(request.form.get('paid_by_member_id', 0))
     except (ValueError, TypeError):
@@ -5236,59 +5326,64 @@ def add_split_expense(group_id):
 
     conn = get_db()
     try:
-        grp = conn.execute("SELECT id FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid)).fetchone()
-        if not grp:
-            flash("Group not found.", "danger")
-            return redirect(url_for('splits'))
+        with transaction(conn):
+            grp = _get_authorized_split_group(conn, group_id, uid, user['email'])
+            if not grp:
+                flash("Group not found.", "danger")
+                return redirect(url_for('splits'))
 
-        members = conn.execute("SELECT id FROM split_members WHERE group_id = %s", (group_id,)).fetchall()
-        valid_mids = {m['id'] for m in members}
-        if paid_by not in valid_mids:
-            flash("Invalid payer selected.", "danger")
-            return redirect(url_for('splits', group_id=group_id))
+            members = conn.execute("SELECT id FROM split_members WHERE group_id = %s", (group_id,)).fetchall()
+            valid_mids = {m['id'] for m in members}
+            if paid_by not in valid_mids:
+                flash("Invalid payer selected.", "danger")
+                return redirect(url_for('splits', group_id=group_id))
 
-        selected_mids = []
-        raw_vals = {}
-        for mid in valid_mids:
-            if request.form.get(f'include_member_{mid}') == '1':
-                selected_mids.append(mid)
-                if split_type in ('percentage', 'custom'):
-                    try:
-                        raw_vals[mid] = float(request.form.get(f'split_val_{mid}', 0) or 0)
-                    except (ValueError, TypeError):
-                        raw_vals[mid] = 0.0
+            selected_mids = []
+            raw_vals = {}
+            for mid in valid_mids:
+                if request.form.get(f'include_member_{mid}') == '1':
+                    selected_mids.append(mid)
+                    if split_type in ('percentage', 'custom'):
+                        try:
+                            raw_vals[mid] = float(request.form.get(f'split_val_{mid}', 0) or 0)
+                        except (ValueError, TypeError):
+                            raw_vals[mid] = 0.0
 
-        if not selected_mids:
-            selected_mids = list(valid_mids)
+            if not selected_mids:
+                selected_mids = list(valid_mids)
 
-        shares_map = compute_shares(amount, split_type, selected_mids, raw_vals)
+            shares_map = compute_shares(amount, split_type, selected_mids, raw_vals)
 
-        cur = conn.execute(
-            """
-            INSERT INTO split_expenses (group_id, user_id, title, amount, paid_by_member_id, split_type, expense_date)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            RETURNING id
-            """,
-            (group_id, uid, title, amount, paid_by, split_type, expense_date)
-        )
-        split_exp_id = cur.fetchone()['id']
-
-        for mid, (sh_amt, sh_pct) in shares_map.items():
-            conn.execute(
+            cur = conn.execute(
                 """
-                INSERT INTO split_shares (split_expense_id, member_id, share_amount, share_pct)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO split_expenses (group_id, user_id, title, amount, paid_by_member_id, split_type, expense_date)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
                 """,
-                (split_exp_id, mid, sh_amt, sh_pct)
+                (group_id, uid, title, amount, paid_by, split_type, expense_date)
             )
+            split_exp_id = cur.fetchone()['id']
 
-        conn.commit()
+            for mid, (sh_amt, sh_pct) in shares_map.items():
+                conn.execute(
+                    """
+                    INSERT INTO split_shares (user_id, split_expense_id, member_id, share_amount, share_pct)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (uid, split_exp_id, mid, sh_amt, sh_pct)
+                )
+
+            sum_row = conn.execute(
+                "SELECT COALESCE(SUM(share_amount), 0.0) AS total_shares FROM split_shares WHERE split_expense_id = %s",
+                (split_exp_id,)
+            ).fetchone()
+            if abs(float(sum_row['total_shares'] or 0.0) - amount) > 0.01:
+                raise ValueError("Split shares must sum to the expense total.")
+
         flash(f"Shared expense '{title}' (₹{amount:,.2f}) added!", "success")
     except ValueError as ve:
-        conn.rollback()
         flash(str(ve), "danger")
     except Exception as e:
-        conn.rollback()
         flash(f"Error adding shared expense: {str(e)}", "danger")
     finally:
         conn.close()
@@ -5317,22 +5412,27 @@ def settle_split_debt(group_id):
 
     conn = get_db()
     try:
-        grp = conn.execute("SELECT id FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid)).fetchone()
-        if not grp:
-            flash("Group not found.", "danger")
-            return redirect(url_for('splits'))
+        with transaction(conn):
+            grp = _get_authorized_split_group(conn, group_id, uid, user['email'])
+            if not grp:
+                flash("Group not found.", "danger")
+                return redirect(url_for('splits'))
 
-        conn.execute(
-            """
-            INSERT INTO split_settlements (group_id, user_id, from_member_id, to_member_id, amount, settled_date)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            """,
-            (group_id, uid, from_id, to_id, amount, date.today().strftime('%Y-%m-%d'))
-        )
-        conn.commit()
+            members = conn.execute("SELECT id FROM split_members WHERE group_id = %s", (group_id,)).fetchall()
+            valid_mids = {m['id'] for m in members}
+            if from_id not in valid_mids or to_id not in valid_mids:
+                flash("Settlement members must belong to this group.", "danger")
+                return redirect(url_for('splits', group_id=group_id))
+
+            conn.execute(
+                """
+                INSERT INTO split_settlements (group_id, user_id, from_member_id, to_member_id, amount, settled_date)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (group_id, uid, from_id, to_id, amount, get_user_today(DEFAULT_TIMEZONE))
+            )
         flash(f"Settlement of ₹{amount:,.2f} recorded!", "success")
     except Exception as e:
-        conn.rollback()
         flash(f"Error recording settlement: {str(e)}", "danger")
     finally:
         conn.close()
@@ -5349,18 +5449,18 @@ def delete_split_group(group_id):
     uid = user['id']
     conn = get_db()
     try:
-        grp = conn.execute("SELECT id, name FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid)).fetchone()
-        if grp:
-            conn.execute(
-                "DELETE FROM split_shares WHERE split_expense_id IN (SELECT id FROM split_expenses WHERE group_id = %s)",
-                (group_id,)
-            )
-            conn.execute("DELETE FROM split_expenses WHERE group_id = %s", (group_id,))
-            conn.execute("DELETE FROM split_settlements WHERE group_id = %s", (group_id,))
-            conn.execute("DELETE FROM split_members WHERE group_id = %s", (group_id,))
-            conn.execute("DELETE FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid))
-            conn.commit()
-            flash(f"Group '{grp['name']}' deleted.", "info")
+        with transaction(conn):
+            grp = conn.execute("SELECT id, name FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid)).fetchone()
+            if grp:
+                conn.execute(
+                    "DELETE FROM split_shares WHERE split_expense_id IN (SELECT id FROM split_expenses WHERE group_id = %s)",
+                    (group_id,)
+                )
+                conn.execute("DELETE FROM split_expenses WHERE group_id = %s", (group_id,))
+                conn.execute("DELETE FROM split_settlements WHERE group_id = %s", (group_id,))
+                conn.execute("DELETE FROM split_members WHERE group_id = %s", (group_id,))
+                conn.execute("DELETE FROM split_groups WHERE id = %s AND user_id = %s", (group_id, uid))
+                flash(f"Group '{grp['name']}' deleted.", "info")
     finally:
         conn.close()
     return redirect(url_for('splits'))
@@ -5599,7 +5699,7 @@ def _authenticate_api_v1():
         key_hash = hashlib.sha256(raw_key.encode('utf-8')).hexdigest()
         conn = get_db()
         krow = conn.execute(
-            "SELECT k.id AS key_id, u.* FROM api_keys k JOIN users u ON k.user_id = u.id WHERE k.key_hash = %s AND k.is_revoked = 0",
+            "SELECT k.id AS key_id, u.* FROM api_keys k JOIN users u ON k.user_id = u.id WHERE k.key_hash = %s AND k.is_revoked = FALSE",
             (key_hash,)
         ).fetchone()
         if krow:
