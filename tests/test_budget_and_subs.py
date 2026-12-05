@@ -147,6 +147,45 @@ class TestBudgetAndSubscriptions(unittest.TestCase):
         self.assertEqual(paid_subs_2[0]["next_due_date"], "2026-12-28")
         self.assertEqual(paid_subs_2[0]["due_status"], "future")
 
+    def test_duplicate_notification_prevention_and_goal_sum(self):
+        import sqlite3
+        from database import SqliteCompatConnection, upsert_notification
+
+        raw = sqlite3.connect(":memory:")
+        raw.row_factory = sqlite3.Row
+        conn = SqliteCompatConnection(raw)
+        conn.execute(
+            """
+            CREATE TABLE notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                type TEXT NOT NULL,
+                dedupe_key TEXT,
+                is_read INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_notifications_user_dedupe ON notifications (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL"
+        )
+        upsert_notification(conn, 1, "Budget Alert: Food", "80% used", "warning", "2026-12-04 10:00:00", dedupe_key="insight:budget alert: food")
+        upsert_notification(conn, 1, "Budget Alert: Food", "85% used", "warning", "2026-12-04 10:05:00", dedupe_key="insight:budget alert: food")
+        conn.commit()
+
+        rows = conn.execute("SELECT * FROM notifications WHERE user_id = %s", (1,)).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["message"], "85% used")
+
+        # Goal progress computed by SUM(savings_contributions)
+        conn.execute("CREATE TABLE savings_contributions (id INTEGER PRIMARY KEY AUTOINCREMENT, goal_id INTEGER, user_id INTEGER, amount REAL)")
+        conn.execute("INSERT INTO savings_contributions (goal_id, user_id, amount) VALUES (10, 1, 1500.0)")
+        conn.execute("INSERT INTO savings_contributions (goal_id, user_id, amount) VALUES (10, 1, 2500.0)")
+        total = conn.execute("SELECT COALESCE(SUM(amount), 0.0) FROM savings_contributions WHERE goal_id = %s AND user_id = %s", (10, 1)).fetchone()[0]
+        self.assertEqual(total, 4000.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
